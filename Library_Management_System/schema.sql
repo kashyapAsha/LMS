@@ -81,6 +81,7 @@ CREATE TABLE IF NOT EXISTS `loans` (
     FOREIGN KEY (`member_id`) REFERENCES `members`(`id`) ON DELETE RESTRICT,
     INDEX `idx_loans_status` (`status`),
     INDEX `idx_loans_due_date` (`due_date`),
+    INDEX `idx_loans_status_due` (`status`, `due_date`),
     INDEX `idx_loans_member` (`member_id`),
     INDEX `idx_loans_book` (`book_id`)
 ) ENGINE=InnoDB;
@@ -114,7 +115,8 @@ CREATE TABLE IF NOT EXISTS `activity_logs` (
     `actor_user_id` INT DEFAULT NULL,
     `actor_username` VARCHAR(80) DEFAULT NULL,
     `actor_role` VARCHAR(30) DEFAULT NULL,
-    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX `idx_activity_created_at` (`created_at`)
 ) ENGINE=InnoDB;
 
 -- 7. USERS & HIERARCHICAL RBAC TABLE (Super Admin -> Librarian -> Staff)

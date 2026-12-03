@@ -1,5 +1,6 @@
 import os
 import csv
+import gzip
 import io
 import datetime
 from datetime import date, timedelta
@@ -7,7 +8,7 @@ from flask import Flask, render_template, request, jsonify, Response, redirect, 
 from flask_cors import CORS
 from config import Config
 from database import (
-    get_db_connection, query_db, execute_db, insert_db,
+    get_db_connection, pooled_connection, query_db, execute_db, insert_db,
     log_activity, sync_overdue_loans_and_fines, ensure_rbac_schema
 )
 from auth_guard import load_authenticated_user, require_permission
@@ -48,7 +49,9 @@ PUBLIC_API_PATHS = {
     '/api/auth/public-config',
 }
 
-# Request hook: authenticate API calls & sync overdues
+OVERDUE_SYNC_PREFIXES = ('/api/dashboard', '/api/loans', '/api/fines', '/api/sidebar-counts', '/api/export')
+
+# Request hook: authenticate API calls & sync overdues (throttled & scoped)
 @app.before_request
 def before_request():
     if request.path.startswith('/api/'):
@@ -57,7 +60,50 @@ def before_request():
         _, _, _, err = load_authenticated_user()
         if err:
             return err
-        sync_overdue_loans_and_fines()
+        if request.path.startswith(OVERDUE_SYNC_PREFIXES):
+            sync_overdue_loans_and_fines()
+
+
+@app.after_request
+def optimize_response(response):
+    """Apply smart static caching for versioned assets and gzip compression for text payloads."""
+    if request.path.startswith('/static/'):
+        if request.args.get('v'):
+            response.headers['Cache-Control'] = 'public, max-age=86400'
+        else:
+            response.headers['Cache-Control'] = 'no-cache'
+
+    mimetype = (response.mimetype or '').lower()
+    is_compressible = (
+        mimetype.startswith('text/')
+        or mimetype in ('application/json', 'application/javascript', 'application/xml')
+    )
+    if (
+        response.status_code < 200
+        or response.status_code >= 300
+        or not is_compressible
+        or 'Content-Encoding' in response.headers
+        or 'gzip' not in request.headers.get('Accept-Encoding', '').lower()
+    ):
+        return response
+
+    if response.direct_passthrough:
+        if request.path.startswith('/static/'):
+            response.direct_passthrough = False
+        else:
+            return response
+
+    raw = response.get_data()
+    if len(raw) < 512:
+        return response
+
+    compressed = gzip.compress(raw, compresslevel=6)
+    if len(compressed) < len(raw):
+        response.set_data(compressed)
+        response.headers['Content-Encoding'] = 'gzip'
+        response.headers['Content-Length'] = str(len(compressed))
+        response.headers.add('Vary', 'Accept-Encoding')
+    return response
 
 # -------------------------------------------------------------
 # Web Page Routes (Landing Page & SPA)
@@ -83,68 +129,70 @@ def dashboard():
 def get_dashboard_stats():
     try:
         fine_per_day = float(getattr(g, 'app_settings', {}).get('fine_per_day', Config.FINE_PER_DAY))
-        # Books metrics
-        book_stats = query_db("""
-            SELECT 
-                COUNT(*) AS total_unique_books,
-                COALESCE(SUM(total_copies), 0) AS total_copies,
-                COALESCE(SUM(available_copies), 0) AS available_copies,
-                (COALESCE(SUM(total_copies), 0) - COALESCE(SUM(available_copies), 0)) AS issued_copies
-            FROM books
-        """, one=True)
-        
-        # Members metrics
-        member_stats = query_db("""
-            SELECT 
-                COUNT(*) AS total_members,
-                SUM(CASE WHEN status = 'Active' THEN 1 ELSE 0 END) AS active_members
-            FROM members
-        """, one=True)
-        
-        # Loans metrics
-        loan_stats = query_db("""
-            SELECT 
-                COUNT(*) AS total_loans,
-                SUM(CASE WHEN status IN ('ISSUED', 'OVERDUE') THEN 1 ELSE 0 END) AS active_loans,
-                SUM(CASE WHEN status = 'OVERDUE' THEN 1 ELSE 0 END) AS overdue_loans,
-                SUM(CASE WHEN status = 'RETURNED' THEN 1 ELSE 0 END) AS returned_loans
-            FROM loans
-        """, one=True)
-        
-        # Fines metrics
-        fine_stats = query_db("""
-            SELECT 
-                COALESCE(SUM(CASE WHEN status = 'UNPAID' THEN amount ELSE 0 END), 0) AS total_unpaid_fines,
-                COALESCE(SUM(CASE WHEN status = 'PAID' THEN paid_amount ELSE 0 END), 0) AS total_collected_fines
-            FROM fines
-        """, one=True)
-        
-        # Recent activities (only if permitted)
-        activities = []
-        if g.effective_permissions.get('activity.view', False):
-            activities = query_db("""
-                SELECT id, action_type, description, entity_type, entity_id,
-                       actor_username, actor_role, created_at 
-                FROM activity_logs 
-                ORDER BY created_at DESC 
-                LIMIT 10
-            """)
-        
-        # Overdue alerts
-        overdue_list = query_db("""
-            SELECT l.id, l.loan_code, l.due_date, l.status,
-                   b.title AS book_title, b.cover_color,
-                   m.full_name AS member_name, m.email AS member_email, m.phone AS member_phone,
-                   DATEDIFF(CURDATE(), l.due_date) AS days_overdue,
-                   COALESCE(f.amount, DATEDIFF(CURDATE(), l.due_date) * %s) AS fine_amount
-            FROM loans l
-            JOIN books b ON l.book_id = b.id
-            JOIN members m ON l.member_id = m.id
-            LEFT JOIN fines f ON f.loan_id = l.id
-            WHERE l.status = 'OVERDUE'
-            ORDER BY l.due_date ASC
-            LIMIT 5
-        """, (fine_per_day,))
+        with pooled_connection() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute("""
+                    SELECT 
+                        COUNT(*) AS total_unique_books,
+                        COALESCE(SUM(total_copies), 0) AS total_copies,
+                        COALESCE(SUM(available_copies), 0) AS available_copies,
+                        (COALESCE(SUM(total_copies), 0) - COALESCE(SUM(available_copies), 0)) AS issued_copies
+                    FROM books
+                """)
+                book_stats = cursor.fetchone()
+
+                cursor.execute("""
+                    SELECT 
+                        COUNT(*) AS total_members,
+                        SUM(CASE WHEN status = 'Active' THEN 1 ELSE 0 END) AS active_members
+                    FROM members
+                """)
+                member_stats = cursor.fetchone()
+
+                cursor.execute("""
+                    SELECT 
+                        COUNT(*) AS total_loans,
+                        SUM(CASE WHEN status IN ('ISSUED', 'OVERDUE') THEN 1 ELSE 0 END) AS active_loans,
+                        SUM(CASE WHEN status = 'OVERDUE' THEN 1 ELSE 0 END) AS overdue_loans,
+                        SUM(CASE WHEN status = 'RETURNED' THEN 1 ELSE 0 END) AS returned_loans
+                    FROM loans
+                """)
+                loan_stats = cursor.fetchone()
+
+                cursor.execute("""
+                    SELECT 
+                        COALESCE(SUM(CASE WHEN status = 'UNPAID' THEN amount ELSE 0 END), 0) AS total_unpaid_fines,
+                        COALESCE(SUM(CASE WHEN status = 'PAID' THEN paid_amount ELSE 0 END), 0) AS total_collected_fines
+                    FROM fines
+                """)
+                fine_stats = cursor.fetchone()
+
+                activities = []
+                if g.effective_permissions.get('activity.view', False):
+                    cursor.execute("""
+                        SELECT id, action_type, description, entity_type, entity_id,
+                               actor_username, actor_role, created_at 
+                        FROM activity_logs 
+                        ORDER BY created_at DESC 
+                        LIMIT 10
+                    """)
+                    activities = cursor.fetchall()
+
+                cursor.execute("""
+                    SELECT l.id, l.loan_code, l.due_date, l.status,
+                           b.title AS book_title, b.cover_color,
+                           m.full_name AS member_name, m.email AS member_email, m.phone AS member_phone,
+                           DATEDIFF(CURDATE(), l.due_date) AS days_overdue,
+                           COALESCE(f.amount, DATEDIFF(CURDATE(), l.due_date) * %s) AS fine_amount
+                    FROM loans l
+                    JOIN books b ON l.book_id = b.id
+                    JOIN members m ON l.member_id = m.id
+                    LEFT JOIN fines f ON f.loan_id = l.id
+                    WHERE l.status = 'OVERDUE'
+                    ORDER BY l.due_date ASC
+                    LIMIT 5
+                """, (fine_per_day,))
+                overdue_list = cursor.fetchall()
 
         return jsonify({
             'success': True,
@@ -164,31 +212,33 @@ def get_dashboard_stats():
 @require_permission('dashboard.view')
 def get_dashboard_charts():
     try:
-        # Category breakdown with book & loan counts
-        category_data = query_db("""
-            SELECT c.id, c.name, c.color, c.icon,
-                   COUNT(b.id) AS book_count,
-                   COALESCE(SUM(b.total_copies), 0) AS total_copies,
-                   COALESCE(SUM(b.total_copies - b.available_copies), 0) AS borrowed_copies
-            FROM categories c
-            LEFT JOIN books b ON b.category_id = c.id
-            GROUP BY c.id, c.name, c.color, c.icon
-            ORDER BY book_count DESC
-        """)
-        
-        # Monthly circulation trends (last 6 months)
-        trends = query_db("""
-            SELECT 
-                DATE_FORMAT(issue_date, '%%b %%Y') AS month_label,
-                DATE_FORMAT(issue_date, '%%Y-%%m') AS month_key,
-                COUNT(*) AS total_issued,
-                SUM(CASE WHEN return_date IS NOT NULL THEN 1 ELSE 0 END) AS total_returned
-            FROM loans
-            WHERE issue_date >= DATE_SUB(CURDATE(), INTERVAL 6 MONTH)
-            GROUP BY month_key, month_label
-            ORDER BY month_key ASC
-        """)
-        
+        with pooled_connection() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute("""
+                    SELECT c.id, c.name, c.color, c.icon,
+                           COUNT(b.id) AS book_count,
+                           COALESCE(SUM(b.total_copies), 0) AS total_copies,
+                           COALESCE(SUM(b.total_copies - b.available_copies), 0) AS borrowed_copies
+                    FROM categories c
+                    LEFT JOIN books b ON b.category_id = c.id
+                    GROUP BY c.id, c.name, c.color, c.icon
+                    ORDER BY book_count DESC
+                """)
+                category_data = cursor.fetchall()
+
+                cursor.execute("""
+                    SELECT 
+                        DATE_FORMAT(issue_date, '%%b %%Y') AS month_label,
+                        DATE_FORMAT(issue_date, '%%Y-%%m') AS month_key,
+                        COUNT(*) AS total_issued,
+                        SUM(CASE WHEN return_date IS NOT NULL THEN 1 ELSE 0 END) AS total_returned
+                    FROM loans
+                    WHERE issue_date >= DATE_SUB(CURDATE(), INTERVAL 6 MONTH)
+                    GROUP BY month_key, month_label
+                    ORDER BY month_key ASC
+                """)
+                trends = cursor.fetchall()
+
         return jsonify({
             'success': True,
             'categories': serialize_rows(category_data),

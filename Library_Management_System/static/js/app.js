@@ -18,6 +18,7 @@ class LibraryApp {
             effectivePermissions: {},
             permissionsCatalog: [],
             appSettings: {},
+            lastChartsData: null,
             selectedCategory: '',
             loanStatusFilter: 'ALL',
             fineStatusFilter: 'ALL'
@@ -55,20 +56,24 @@ class LibraryApp {
         this.renderUserSessionBadge();
         this.applyRoleAndPermissions();
 
-        if (this.hasAnyPermission(['books.view', 'books.create', 'books.edit', 'dashboard.view', 'circulation.issue'])) {
-            await this.loadCategories();
-        }
-        await this.loadSidebarCounts();
-
         const hash = window.location.hash.replace('#', '');
         const initialTab = (hash && this.canAccessTab(hash)) ? hash : this.getFirstPermittedTab();
-        if (initialTab) {
-            this.switchTab(initialTab);
-        }
 
-        // Auto refresh dashboard every 45 seconds when permitted
+        const initTasks = [];
+        if (this.hasAnyPermission(['books.view', 'books.create', 'books.edit', 'dashboard.view', 'circulation.issue'])) {
+            initTasks.push(this.loadCategories());
+        }
+        if (initialTab !== 'dashboard') {
+            initTasks.push(this.loadSidebarCounts());
+        }
+        if (initialTab) {
+            initTasks.push(Promise.resolve(this.switchTab(initialTab)));
+        }
+        await Promise.all(initTasks);
+
+        // Auto refresh dashboard every 45 seconds when permitted & tab is visible
         setInterval(() => {
-            if (this.state.currentTab === 'dashboard' && this.hasPermission('dashboard.view')) {
+            if (!document.hidden && this.state.currentTab === 'dashboard' && this.hasPermission('dashboard.view')) {
                 this.loadDashboardData(true);
             }
         }, 45000);
@@ -232,8 +237,8 @@ class LibraryApp {
         this.state.theme = theme;
         document.documentElement.setAttribute('data-theme', theme);
         localStorage.setItem('athena_theme', theme);
-        if (this.state.currentTab === 'dashboard') {
-            this.refreshCharts();
+        if (this.state.currentTab === 'dashboard' && this.state.lastChartsData) {
+            this.drawCharts(this.state.lastChartsData);
         }
     }
 
@@ -523,8 +528,11 @@ class LibraryApp {
             return;
         }
         try {
-            const res = await API.getDashboardStats();
-            if (!res.success) return;
+            const [res] = await Promise.all([
+                API.getDashboardStats(),
+                this.refreshCharts()
+            ]);
+            if (!res || !res.success) return;
 
             const { books, members, loans, fines, recent_activities, critical_overdue } = res.data;
 
@@ -594,9 +602,6 @@ class LibraryApp {
                 `).join('');
             }
 
-            // Load and draw charts
-            await this.refreshCharts();
-
             if (window.feather) feather.replace();
         } catch (error) {
             console.error("Failed to load dashboard data:", error);
@@ -604,12 +609,18 @@ class LibraryApp {
         }
     }
 
+    drawCharts(chartData) {
+        if (!chartData) return;
+        LMSCharts.renderCategoryDonut('categoryDonutChart', 'category-legend-container', chartData.categories || []);
+        LMSCharts.renderCirculationTrend('circulationTrendChart', chartData.monthly_trends || []);
+    }
+
     async refreshCharts() {
         try {
             const chartRes = await API.getDashboardCharts();
             if (chartRes.success) {
-                LMSCharts.renderCategoryDonut('categoryDonutChart', 'category-legend-container', chartRes.categories || []);
-                LMSCharts.renderCirculationTrend('circulationTrendChart', chartRes.monthly_trends || []);
+                this.state.lastChartsData = chartRes;
+                this.drawCharts(chartRes);
             }
         } catch (e) {
             console.warn("Chart refresh notice:", e);

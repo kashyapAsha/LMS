@@ -258,23 +258,31 @@ def api_me():
 @admin_bp.route('/api/sidebar-counts', methods=['GET'])
 @require_auth
 def api_sidebar_counts():
-    """Return sidebar badge counts strictly filtered to modules the caller can view."""
+    """Return sidebar badge counts in a single SQL query filtered to permitted modules."""
     try:
         perms = g.effective_permissions
         is_sa = g.current_user['role'] == ROLE_SUPER_ADMIN
-        counts = {}
+        select_parts = []
         if is_sa or perms.get('books.view'):
-            row = query_db("SELECT COUNT(*) AS cnt FROM books", one=True)
-            counts['books'] = row['cnt'] if row else 0
+            select_parts.append("(SELECT COUNT(*) FROM books) AS books")
         if is_sa or perms.get('members.view'):
-            row = query_db("SELECT COUNT(*) AS cnt FROM members", one=True)
-            counts['members'] = row['cnt'] if row else 0
+            select_parts.append("(SELECT COUNT(*) FROM members) AS members")
         if is_sa or perms.get('circulation.view'):
-            row = query_db("SELECT COUNT(*) AS cnt FROM loans WHERE status IN ('ISSUED', 'OVERDUE')", one=True)
-            counts['active_loans'] = row['cnt'] if row else 0
+            select_parts.append("(SELECT COUNT(*) FROM loans WHERE status IN ('ISSUED', 'OVERDUE')) AS active_loans")
         if is_sa or perms.get('fines.view'):
-            row = query_db("SELECT COALESCE(SUM(CASE WHEN status = 'UNPAID' THEN amount ELSE 0 END), 0) AS amt FROM fines", one=True)
-            counts['unpaid_fines'] = float(row['amt']) if row else 0.0
+            select_parts.append("(SELECT COALESCE(SUM(CASE WHEN status = 'UNPAID' THEN amount ELSE 0 END), 0) FROM fines) AS unpaid_fines")
+
+        counts = {}
+        if select_parts:
+            row = query_db(f"SELECT {', '.join(select_parts)}", one=True) or {}
+            if 'books' in row:
+                counts['books'] = int(row['books'])
+            if 'members' in row:
+                counts['members'] = int(row['members'])
+            if 'active_loans' in row:
+                counts['active_loans'] = int(row['active_loans'])
+            if 'unpaid_fines' in row:
+                counts['unpaid_fines'] = float(row['unpaid_fines'])
         return jsonify({'success': True, 'counts': counts})
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500

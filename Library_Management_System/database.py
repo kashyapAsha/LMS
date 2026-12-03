@@ -1,4 +1,8 @@
 import json
+import queue
+import threading
+import time
+from contextlib import contextmanager
 import pymysql
 import pymysql.cursors
 from datetime import date, datetime
@@ -11,8 +15,19 @@ from rbac import (
     DEFAULT_APP_SETTINGS, normalize_staff_allowed_permissions
 )
 
+_POOL_MAX_SIZE = 12
+_CONN_POOL = queue.LifoQueue(maxsize=_POOL_MAX_SIZE)
+_SETTINGS_LOCK = threading.Lock()
+_SETTINGS_CACHE = {'data': None, 'expires_at': 0.0}
+_SETTINGS_TTL_SECS = 30.0
+
+_SYNC_LOCK = threading.Lock()
+_SYNC_STATE = {'last_ts': 0.0, 'last_date': None}
+_SYNC_TTL_SECS = 60.0
+
+
 def get_db_connection(use_db=True):
-    """Establish and return a PyMySQL database connection."""
+    """Establish and return a fresh PyMySQL database connection."""
     params = {
         'host': Config.DB_HOST,
         'port': Config.DB_PORT,
@@ -20,43 +35,76 @@ def get_db_connection(use_db=True):
         'password': Config.DB_PASSWORD,
         'charset': 'utf8mb4',
         'cursorclass': pymysql.cursors.DictCursor,
-        'autocommit': True
+        'autocommit': True,
+        'connect_timeout': 5,
     }
     if use_db:
         params['database'] = Config.DB_NAME
-    
+
     return pymysql.connect(**params)
 
-def query_db(query, args=(), one=False):
-    """Execute a query and fetch dictionary records."""
-    conn = get_db_connection()
+
+@contextmanager
+def pooled_connection():
+    """Borrow a warm MySQL connection from the pool and verify liveness."""
+    conn = None
     try:
+        conn = _CONN_POOL.get_nowait()
+        conn.ping(reconnect=True)
+    except queue.Empty:
+        conn = get_db_connection()
+    except Exception:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        conn = get_db_connection()
+
+    broken = False
+    try:
+        yield conn
+    except pymysql.Error:
+        broken = True
+        raise
+    finally:
+        if broken:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        else:
+            try:
+                _CONN_POOL.put_nowait(conn)
+            except queue.Full:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+
+def query_db(query, args=(), one=False):
+    """Execute a query using a pooled connection and fetch dictionary records."""
+    with pooled_connection() as conn:
         with conn.cursor() as cursor:
             cursor.execute(query, args)
             rv = cursor.fetchall()
             return (rv[0] if rv else None) if one else rv
-    finally:
-        conn.close()
+
 
 def execute_db(query, args=()):
-    """Execute an UPDATE / DELETE / INSERT command and return affected rows."""
-    conn = get_db_connection()
-    try:
+    """Execute an UPDATE / DELETE / INSERT command using a pooled connection."""
+    with pooled_connection() as conn:
         with conn.cursor() as cursor:
-            affected = cursor.execute(query, args)
-            return affected
-    finally:
-        conn.close()
+            return cursor.execute(query, args)
+
 
 def insert_db(query, args=()):
-    """Execute an INSERT command and return the last insert ID."""
-    conn = get_db_connection()
-    try:
+    """Execute an INSERT command using a pooled connection and return last insert ID."""
+    with pooled_connection() as conn:
         with conn.cursor() as cursor:
             cursor.execute(query, args)
             return cursor.lastrowid
-    finally:
-        conn.close()
 
 def log_activity(action_type, description, entity_type=None, entity_id=None, actor_user=None):
     """Record an audit trail activity log with optional actor attribution."""
@@ -84,8 +132,26 @@ def log_activity(action_type, description, entity_type=None, entity_id=None, act
         print(f"[ActivityLog Error]: {e}")
 
 
+def _clone_settings(src):
+    cloned = dict(src)
+    if isinstance(src.get('staff_allowed_permissions'), dict):
+        cloned['staff_allowed_permissions'] = dict(src['staff_allowed_permissions'])
+    return cloned
+
+
+def invalidate_settings_cache():
+    with _SETTINGS_LOCK:
+        _SETTINGS_CACHE['data'] = None
+        _SETTINGS_CACHE['expires_at'] = 0.0
+
+
 def get_app_settings():
-    """Load application-level & security settings from MySQL with safe defaults."""
+    """Load application-level & security settings with an in-memory 30s TTL cache."""
+    now = time.monotonic()
+    with _SETTINGS_LOCK:
+        if _SETTINGS_CACHE['data'] is not None and now < _SETTINGS_CACHE['expires_at']:
+            return _clone_settings(_SETTINGS_CACHE['data'])
+
     settings = {
         k: (dict(v) if isinstance(v, dict) else v)
         for k, v in DEFAULT_APP_SETTINGS.items()
@@ -127,13 +193,16 @@ def get_app_settings():
         settings['lockout_minutes'] = _int(raw_map.get('lockout_minutes'), settings['lockout_minutes'], 1)
         settings['session_timeout_minutes'] = _int(raw_map.get('session_timeout_minutes'), settings['session_timeout_minutes'], 5)
         settings['maintenance_mode'] = _bool(raw_map.get('maintenance_mode'), settings['maintenance_mode'])
+        with _SETTINGS_LOCK:
+            _SETTINGS_CACHE['data'] = _clone_settings(settings)
+            _SETTINGS_CACHE['expires_at'] = time.monotonic() + _SETTINGS_TTL_SECS
     except Exception as e:
         print(f"[Settings Load Notice]: {e}")
     return settings
 
 
 def save_app_settings(updates, updated_by=None):
-    """Persist validated application & security settings into app_settings."""
+    """Persist validated application & security settings in a single batch and invalidate cache."""
     descriptions = {
         'library_name': 'Display name of the library system',
         'default_loan_days': 'Default number of days for a book loan',
@@ -151,6 +220,7 @@ def save_app_settings(updates, updated_by=None):
         'maintenance_mode': 'Restrict portal access exclusively to Super Admin',
     }
 
+    batch = []
     for key, val in updates.items():
         if key not in DEFAULT_APP_SETTINGS:
             continue
@@ -160,14 +230,22 @@ def save_app_settings(updates, updated_by=None):
             serialized = 'true' if val else 'false'
         else:
             serialized = str(val)
+        batch.append((key, serialized, descriptions.get(key, ''), updated_by))
 
-        execute_db("""
-            INSERT INTO app_settings (setting_key, setting_value, description, updated_by)
-            VALUES (%s, %s, %s, %s)
-            ON DUPLICATE KEY UPDATE
-                setting_value = VALUES(setting_value),
-                updated_by = VALUES(updated_by)
-        """, (key, serialized, descriptions.get(key, ''), updated_by))
+    if batch:
+        with pooled_connection() as conn:
+            with conn.cursor() as cursor:
+                cursor.executemany("""
+                    INSERT INTO app_settings (setting_key, setting_value, description, updated_by)
+                    VALUES (%s, %s, %s, %s)
+                    ON DUPLICATE KEY UPDATE
+                        setting_value = VALUES(setting_value),
+                        updated_by = VALUES(updated_by)
+                """, batch)
+
+    invalidate_settings_cache()
+    if 'fine_per_day' in updates:
+        sync_overdue_loans_and_fines(force=True)
 
 
 def ensure_rbac_schema():
@@ -225,6 +303,20 @@ def ensure_rbac_schema():
             execute_db("ALTER TABLE activity_logs ADD COLUMN actor_username VARCHAR(80) DEFAULT NULL")
         if 'actor_role' not in existing_cols:
             execute_db("ALTER TABLE activity_logs ADD COLUMN actor_role VARCHAR(30) DEFAULT NULL")
+
+        # Ensure performance indexes on loans and activity_logs
+        existing_indexes = {
+            (r['TABLE_NAME'], r['INDEX_NAME'])
+            for r in query_db("""
+                SELECT TABLE_NAME, INDEX_NAME
+                FROM INFORMATION_SCHEMA.STATISTICS
+                WHERE TABLE_SCHEMA = %s AND TABLE_NAME IN ('loans', 'activity_logs')
+            """, (Config.DB_NAME,))
+        }
+        if ('loans', 'idx_loans_status_due') not in existing_indexes:
+            execute_db("CREATE INDEX idx_loans_status_due ON loans (status, due_date)")
+        if ('activity_logs', 'idx_activity_created_at') not in existing_indexes:
+            execute_db("CREATE INDEX idx_activity_created_at ON activity_logs (created_at)")
 
         # Seed missing default app_settings
         existing_settings = {r['setting_key'] for r in query_db("SELECT setting_key FROM app_settings")}
@@ -308,42 +400,68 @@ def ensure_rbac_schema():
         print(f"[RBAC Schema Init Error]: {e}")
 
 
-def sync_overdue_loans_and_fines():
-    """Automatically identify overdue loans and sync/generate unpaid fines."""
+def sync_overdue_loans_and_fines(force=False):
+    """
+    Identify overdue loans and sync/generate unpaid fines using set-based SQL.
+    Throttled with a 60s TTL (and date-rollover check) unless force=True.
+    """
     try:
+        today = date.today()
+        now_mono = time.monotonic()
+        with _SYNC_LOCK:
+            if (
+                not force
+                and _SYNC_STATE['last_date'] == today
+                and (now_mono - _SYNC_STATE['last_ts']) < _SYNC_TTL_SECS
+            ):
+                return
+            _SYNC_STATE['last_ts'] = now_mono
+            _SYNC_STATE['last_date'] = today
+
         settings = get_app_settings()
         fine_per_day = float(settings.get('fine_per_day', Config.FINE_PER_DAY))
-        today = date.today()
-        # 1. Update loans that have passed due date and are still marked 'ISSUED'
-        overdue_loans = query_db("""
-            SELECT id, member_id, due_date, DATEDIFF(%s, due_date) AS days_late
-            FROM loans
-            WHERE status IN ('ISSUED', 'OVERDUE') AND due_date < %s AND return_date IS NULL
-        """, (today, today))
-        
-        for loan in overdue_loans:
-            loan_id = loan['id']
-            member_id = loan['member_id']
-            days_late = max(0, loan['days_late'])
-            fine_amount = days_late * fine_per_day
-            
-            # Update loan status to OVERDUE
-            execute_db("UPDATE loans SET status = 'OVERDUE' WHERE id = %s", (loan_id,))
-            
-            # Check if fine record exists
-            existing_fine = query_db("SELECT id, status, amount FROM fines WHERE loan_id = %s", (loan_id,), one=True)
-            if existing_fine:
-                if existing_fine['status'] == 'UNPAID':
-                    execute_db("""
-                        UPDATE fines 
-                        SET amount = %s, fine_rate_per_day = %s, days_overdue = %s, notes = CONCAT(%s, ' days overdue')
-                        WHERE id = %s
-                    """, (fine_amount, fine_per_day, days_late, days_late, existing_fine['id']))
-            else:
-                if fine_amount > 0:
-                    insert_db("""
+
+        with pooled_connection() as conn:
+            with conn.cursor() as cursor:
+                # 1. Mark overdue issued loans in a single set-based UPDATE
+                cursor.execute("""
+                    UPDATE loans
+                    SET status = 'OVERDUE'
+                    WHERE status = 'ISSUED' AND due_date < %s AND return_date IS NULL
+                """, (today,))
+
+                # 2. Update existing UNPAID fines in one bulk JOIN UPDATE
+                cursor.execute("""
+                    UPDATE fines f
+                    JOIN loans l ON f.loan_id = l.id
+                    SET f.days_overdue = GREATEST(0, DATEDIFF(%s, l.due_date)),
+                        f.fine_rate_per_day = %s,
+                        f.amount = GREATEST(0, DATEDIFF(%s, l.due_date)) * %s,
+                        f.notes = CONCAT(GREATEST(0, DATEDIFF(%s, l.due_date)), ' days overdue')
+                    WHERE l.status IN ('ISSUED', 'OVERDUE')
+                      AND l.due_date < %s
+                      AND l.return_date IS NULL
+                      AND f.status = 'UNPAID'
+                """, (today, fine_per_day, today, fine_per_day, today, today))
+
+                # 3. Insert missing fine rows for overdue loans in one bulk INSERT...SELECT
+                if fine_per_day > 0:
+                    cursor.execute("""
                         INSERT INTO fines (loan_id, member_id, amount, fine_rate_per_day, days_overdue, status, notes)
-                        VALUES (%s, %s, %s, %s, %s, 'UNPAID', %s)
-                    """, (loan_id, member_id, fine_amount, fine_per_day, days_late, f"{days_late} days overdue"))
+                        SELECT l.id,
+                               l.member_id,
+                               GREATEST(0, DATEDIFF(%s, l.due_date)) * %s,
+                               %s,
+                               GREATEST(0, DATEDIFF(%s, l.due_date)),
+                               'UNPAID',
+                               CONCAT(GREATEST(0, DATEDIFF(%s, l.due_date)), ' days overdue')
+                        FROM loans l
+                        LEFT JOIN fines f ON f.loan_id = l.id
+                        WHERE l.status IN ('ISSUED', 'OVERDUE')
+                          AND l.due_date < %s
+                          AND l.return_date IS NULL
+                          AND f.id IS NULL
+                          AND GREATEST(0, DATEDIFF(%s, l.due_date)) > 0
+                    """, (today, fine_per_day, fine_per_day, today, today, today, today))
     except Exception as e:
         print(f"[SyncOverdue Error]: {e}")

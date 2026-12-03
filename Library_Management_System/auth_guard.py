@@ -35,7 +35,12 @@ def load_authenticated_user():
         )
 
     user = query_db("""
-        SELECT u.*, c.username AS creator_username, c.full_name AS creator_name, c.role AS creator_role
+        SELECT u.*,
+               c.username AS creator_username,
+               c.full_name AS creator_name,
+               c.role AS creator_role,
+               c.status AS creator_status,
+               c.permissions AS creator_permissions
         FROM users u
         LEFT JOIN users c ON u.created_by = c.id
         WHERE u.id = %s
@@ -77,13 +82,21 @@ def load_authenticated_user():
         )
 
     creator_user = None
-    if user.get('created_by'):
-        creator_user = query_db("SELECT id, username, full_name, role, status, permissions FROM users WHERE id = %s", (user['created_by'],), one=True)
+    if user.get('created_by') and user.get('creator_role'):
+        creator_user = {
+            'id': user['created_by'],
+            'username': user.get('creator_username'),
+            'full_name': user.get('creator_name'),
+            'role': user.get('creator_role'),
+            'status': user.get('creator_status'),
+            'permissions': user.get('creator_permissions'),
+        }
 
     effective_perms = compute_effective_permissions(user, creator_user=creator_user, settings=settings)
 
-    # Refresh sliding session timestamp
-    session['last_active_ts'] = now_ts
+    # Refresh sliding session timestamp at most every 30s to avoid re-signing cookies per request
+    if not last_active or (now_ts - float(last_active)) > 30.0:
+        session['last_active_ts'] = now_ts
 
     g.current_user = user
     g.creator_user = creator_user
