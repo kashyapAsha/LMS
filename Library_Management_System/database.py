@@ -137,7 +137,7 @@ def save_app_settings(updates, updated_by=None):
     descriptions = {
         'library_name': 'Display name of the library system',
         'default_loan_days': 'Default number of days for a book loan',
-        'fine_per_day': 'Overdue fine rate per day ($)',
+        'fine_per_day': 'Overdue fine rate per day (₹ INR)',
         'max_renewals': 'Maximum renewals allowed per loan',
         'allow_librarian_create_staff': 'Allow Librarians to create and manage Staff accounts',
         'allow_librarian_create_librarian': 'Allow authorized Librarians to create/promote Librarian accounts',
@@ -233,6 +233,10 @@ def ensure_rbac_schema():
         }
         if missing_defaults:
             save_app_settings(missing_defaults, updated_by=None)
+        execute_db(
+            "UPDATE app_settings SET description = %s WHERE setting_key = 'fine_per_day'",
+            ('Overdue fine rate per day (₹ INR)',)
+        )
 
         # Seed Super Admin if none exists
         super_admin = query_db("SELECT id FROM users WHERE role = %s LIMIT 1", (ROLE_SUPER_ADMIN,), one=True)

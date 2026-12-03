@@ -205,7 +205,7 @@ class LibraryApp {
                 if (c.books !== undefined) document.getElementById('badge-total-books').textContent = c.books;
                 if (c.members !== undefined) document.getElementById('badge-total-members').textContent = c.members;
                 if (c.active_loans !== undefined) document.getElementById('badge-active-loans').textContent = c.active_loans;
-                if (c.unpaid_fines !== undefined) document.getElementById('badge-overdue-fines').textContent = `$${Number(c.unpaid_fines || 0).toFixed(0)}`;
+                if (c.unpaid_fines !== undefined) document.getElementById('badge-overdue-fines').textContent = `₹${Number(c.unpaid_fines || 0).toFixed(0)}`;
             }
         } catch (e) {
             // Non-blocking
@@ -536,7 +536,7 @@ class LibraryApp {
             document.getElementById('stat-returned-loans').textContent = loans.returned_loans || 0;
 
             document.getElementById('stat-overdue-loans').textContent = loans.overdue_loans || 0;
-            document.getElementById('stat-unpaid-fines').textContent = `$${(fines.total_unpaid_fines || 0).toFixed(2)}`;
+            document.getElementById('stat-unpaid-fines').textContent = `₹${(fines.total_unpaid_fines || 0).toFixed(2)}`;
 
             document.getElementById('stat-total-members').textContent = members.total_members || 0;
             document.getElementById('stat-active-members').textContent = members.active_members || 0;
@@ -545,7 +545,7 @@ class LibraryApp {
             document.getElementById('badge-total-books').textContent = books.total_unique_books || 0;
             document.getElementById('badge-total-members').textContent = members.total_members || 0;
             document.getElementById('badge-active-loans').textContent = loans.active_loans || 0;
-            document.getElementById('badge-overdue-fines').textContent = `$${(fines.total_unpaid_fines || 0).toFixed(0)}`;
+            document.getElementById('badge-overdue-fines').textContent = `₹${(fines.total_unpaid_fines || 0).toFixed(0)}`;
 
             // Render Overdue alert table
             const overdueTbody = document.getElementById('dashboard-overdue-tbody');
@@ -568,8 +568,8 @@ class LibraryApp {
                                 <small class="text-muted">${this.escapeHtml(item.member_phone)}</small>
                             </td>
                             <td>${item.due_date}</td>
-                            <td><span class="badge-status overdue">${item.days_overdue}d Overdue</span></td>
-                            <td><strong class="text-danger">$${Number(item.fine_amount || 0).toFixed(2)}</strong></td>
+                            <td><span class="badge-status overdue">${item.days_overdue} days Overdue</span></td>
+                            <td><strong class="text-danger">₹${Number(item.fine_amount || 0).toFixed(2)}</strong></td>
                             <td>
                                 ${this.hasPermission('circulation.return')
                                     ? `<button class="btn-sm btn-emerald" onclick="app.openReturnModal(${item.id})">Return</button>`
@@ -1001,7 +1001,7 @@ class LibraryApp {
                     <strong>${m.active_loans_count || 0}</strong> / ${m.max_books_allowed}
                 </td>
                 <td>
-                    <strong class="${Number(m.unpaid_fines_total) > 0 ? 'text-danger' : ''}">$${Number(m.unpaid_fines_total || 0).toFixed(2)}</strong>
+                    <strong class="${Number(m.unpaid_fines_total) > 0 ? 'text-danger' : ''}">₹${Number(m.unpaid_fines_total || 0).toFixed(2)}</strong>
                 </td>
                 <td>
                     <span class="badge-status ${m.status.toLowerCase()}">${m.status}</span>
@@ -1278,7 +1278,7 @@ class LibraryApp {
             const fine = diffDays * rate;
 
             document.getElementById('return-overdue-days').textContent = diffDays > 0 ? `${diffDays} Days Overdue` : 'On Time';
-            document.getElementById('return-fine-amount').textContent = `$${fine.toFixed(2)}`;
+            document.getElementById('return-fine-amount').textContent = `₹${fine.toFixed(2)}`;
         }
 
         modal.classList.add('open');
@@ -1347,7 +1347,7 @@ class LibraryApp {
             .filter(f => f.status === 'UNPAID')
             .reduce((acc, f) => acc + Number(f.amount || 0), 0);
 
-        document.getElementById('fines-total-unpaid-header').textContent = `$${totalUnpaid.toFixed(2)}`;
+        document.getElementById('fines-total-unpaid-header').textContent = `₹${totalUnpaid.toFixed(2)}`;
 
         if (fines.length === 0) {
             tbody.innerHTML = '<tr><td colspan="9" class="text-center py-4">No fine records found.</td></tr>';
@@ -1366,7 +1366,7 @@ class LibraryApp {
                     </td>
                     <td>${this.escapeHtml(f.book_title)}</td>
                     <td><span class="badge-status overdue">${f.days_overdue} days</span></td>
-                    <td><strong class="text-danger">$${Number(f.amount || 0).toFixed(2)}</strong></td>
+                    <td><strong class="text-danger">₹${Number(f.amount || 0).toFixed(2)}</strong></td>
                     <td><span class="badge-status ${f.status.toLowerCase()}">${f.status}</span></td>
                     <td>
                         <div style="font-size:0.8rem;">${this.escapeHtml(f.notes || '-')}</div>
@@ -1394,7 +1394,7 @@ class LibraryApp {
         if (!modal || !fine) return;
 
         document.getElementById('fine-id').value = fineId;
-        document.getElementById('fine-modal-amount').textContent = `$${Number(fine.amount).toFixed(2)}`;
+        document.getElementById('fine-modal-amount').textContent = `₹${Number(fine.amount).toFixed(2)}`;
         document.getElementById('fine-modal-member').textContent = `Borrower: ${fine.member_name} (${fine.member_code}) - Book: ${fine.book_title}`;
 
         const payBtn = modal.querySelector('.btn-primary');
@@ -1753,7 +1753,7 @@ class LibraryApp {
             return `
                 <div class="perm-module-card">
                     <div class="perm-module-header">
-                        <i data-feather="${group.icon || 'shield'}"></i>
+                        ${this.renderModuleIcon(group.icon)}
                         <span>${this.escapeHtml(group.label)}</span>
                     </div>
                     <div class="perm-check-list">${itemsHtml}</div>
@@ -1902,7 +1902,7 @@ class LibraryApp {
                 return `
                     <div class="perm-module-card">
                         <div class="perm-module-header">
-                            <i data-feather="${group.icon || 'shield'}"></i>
+                            ${this.renderModuleIcon(group.icon)}
                             <span>${this.escapeHtml(group.label)}</span>
                         </div>
                         <div class="perm-check-list">${items}</div>
@@ -2015,6 +2015,13 @@ class LibraryApp {
             toast.style.transition = 'all 0.3s ease';
             setTimeout(() => toast.remove(), 300);
         }, 4000);
+    }
+
+    renderModuleIcon(iconName) {
+        if (iconName === 'indian-rupee' || iconName === 'dollar-sign') {
+            return '<svg class="feather feather-rupee" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12"/><path d="M6 8h12"/><path d="M6 13l8.5 8"/><path d="M6 13h3"/><path d="M9 13c6.667 0 6.667-10 0-10"/></svg>';
+        }
+        return `<i data-feather="${iconName || 'shield'}"></i>`;
     }
 
     escapeHtml(str) {

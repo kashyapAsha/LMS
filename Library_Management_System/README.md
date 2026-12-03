@@ -30,7 +30,7 @@ An enterprise-grade, modern **Library Management System (LMS)** web application 
    - **Loan Renewals**: 14-day extensions within allowable renewal limits.
 
 5. **Fines & Revenue Ledger**:
-   - Automated overdue penalty calculation ($1.00 / day default).
+   - Automated overdue penalty calculation (₹1.00 / day default).
    - Fine settlement (Mark as Paid) and administrative waiver workflows.
 
 6. **Reports & Exports**:

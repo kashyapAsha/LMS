@@ -785,7 +785,7 @@ def return_book(loan_id):
                     VALUES (%s, %s, %s, %s, %s, 'UNPAID', %s)
                 """, (loan_id, loan['member_id'], fine_amount, fine_per_day, days_late, f"{days_late} days overdue at return"))
                 
-            fine_message = f" (Overdue by {days_late} days. Fine of ${fine_amount:.2f} recorded)"
+            fine_message = f" (Overdue by {days_late} days. Fine of ₹{fine_amount:.2f} recorded)"
             
         log_activity('BOOK_RETURNED', f'Returned "{loan["book_title"]}" by {loan["member_name"]}{fine_message}', 'LOAN', loan_id)
         
@@ -905,9 +905,9 @@ def pay_fine(fine_id):
             WHERE id = %s
         """, (today, payment_notes, fine_id))
         
-        log_activity('FINE_PAID', f'Settled fine of ${fine["amount"]:.2f} for {fine["member_name"]} ("{fine["book_title"]}")', 'FINE', fine_id)
+        log_activity('FINE_PAID', f'Settled fine of ₹{fine["amount"]:.2f} for {fine["member_name"]} ("{fine["book_title"]}")', 'FINE', fine_id)
         
-        return jsonify({'success': True, 'message': f'Fine of ${fine["amount"]:.2f} paid successfully!'})
+        return jsonify({'success': True, 'message': f'Fine of ₹{fine["amount"]:.2f} paid successfully!'})
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
 
@@ -932,7 +932,7 @@ def waive_fine(fine_id):
             UPDATE fines SET status = 'WAIVED', notes = %s WHERE id = %s
         """, (f"Waived: {reason}", fine_id))
         
-        log_activity('FINE_WAIVED', f'Waived fine of ${fine["amount"]:.2f} for {fine["member_name"]}', 'FINE', fine_id)
+        log_activity('FINE_WAIVED', f'Waived fine of ₹{fine["amount"]:.2f} for {fine["member_name"]}', 'FINE', fine_id)
         return jsonify({'success': True, 'message': 'Fine has been waived.'})
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
@@ -991,7 +991,7 @@ def export_report(report_type):
                 JOIN books b ON l.book_id = b.id
                 ORDER BY f.id DESC
             """)
-            writer.writerow(['Fine ID', 'Loan Code', 'Member', 'Book', 'Amount ($)', 'Days Overdue', 'Status', 'Paid ($)', 'Payment Date', 'Notes'])
+            writer.writerow(['Fine ID', 'Loan Code', 'Member', 'Book', 'Amount (₹)', 'Days Overdue', 'Status', 'Paid (₹)', 'Payment Date', 'Notes'])
             for r in rows:
                 writer.writerow([r['id'], r['loan_code'], r['member'], r['book'], r['amount'], r['days_overdue'], r['status'], r['paid_amount'], r['payment_date'], r['notes']])
         else:

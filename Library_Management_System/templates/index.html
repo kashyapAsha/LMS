@@ -72,9 +72,9 @@
                 </a>
 
                 <a href="#fines" class="nav-item" data-tab="fines" id="nav-fines">
-                    <i data-feather="dollar-sign"></i>
+                    <svg class="feather feather-rupee" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12"/><path d="M6 8h12"/><path d="M6 13l8.5 8"/><path d="M6 13h3"/><path d="M9 13c6.667 0 6.667-10 0-10"/></svg>
                     <span class="nav-label">Fines & Dues</span>
-                    <span class="nav-pill pill-warning" id="badge-overdue-fines">$0</span>
+                    <span class="nav-pill pill-warning" id="badge-overdue-fines">₹0</span>
                 </a>
 
                 <div class="nav-group-title">ANALYTICS & SYSTEM</div>
@@ -234,7 +234,7 @@
                                 <span class="stat-label">Overdue Returns</span>
                                 <h3 class="stat-value" id="stat-overdue-loans">0</h3>
                                 <div class="stat-sub">
-                                    <span class="stat-highlight stat-danger" id="stat-unpaid-fines">$0.00</span> pending
+                                    <span class="stat-highlight stat-danger" id="stat-unpaid-fines">₹0.00</span> pending
                                     fines
                                 </div>
                             </div>
@@ -608,7 +608,7 @@
                         <div class="toolbar-right">
                             <div class="fine-summary-badge">
                                 <span>Total Unpaid:</span>
-                                <strong id="fines-total-unpaid-header">$0.00</strong>
+                                <strong id="fines-total-unpaid-header">₹0.00</strong>
                             </div>
                         </div>
                     </div>
@@ -690,7 +690,7 @@
 
                         <div class="glass-card report-card">
                             <div class="report-icon bg-rose">
-                                <i data-feather="dollar-sign"></i>
+                                <svg class="feather feather-rupee" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12"/><path d="M6 8h12"/><path d="M6 13l8.5 8"/><path d="M6 13h3"/><path d="M9 13c6.667 0 6.667-10 0-10"/></svg>
                             </div>
                             <div class="report-meta">
                                 <h3>Fines & Revenue Export</h3>
@@ -820,7 +820,7 @@
                                             <input type="number" id="set-loan-days" class="form-control" min="1" max="365" required>
                                         </div>
                                         <div class="form-group col-4">
-                                            <label class="form-label" for="set-fine-per-day">Fine Per Day ($)</label>
+                                            <label class="form-label" for="set-fine-per-day">Fine Per Day (₹ INR)</label>
                                             <input type="number" id="set-fine-per-day" class="form-control" min="0" max="500" step="0.25" required>
                                         </div>
                                         <div class="form-group col-4">
@@ -1181,7 +1181,7 @@
                     </div>
                     <div class="return-meta-row highlight-row" id="return-fine-container">
                         <span>Fine Assessment:</span>
-                        <strong class="text-danger" id="return-fine-amount">$0.00</strong>
+                        <strong class="text-danger" id="return-fine-amount">₹0.00</strong>
                     </div>
                 </div>
 
@@ -1209,7 +1209,7 @@
                 <input type="hidden" id="fine-id" value="">
                 <div class="fine-payment-box">
                     <span class="fine-box-label">Outstanding Balance</span>
-                    <h2 class="fine-box-amount" id="fine-modal-amount">$0.00</h2>
+                    <h2 class="fine-box-amount" id="fine-modal-amount">₹0.00</h2>
                     <p class="fine-box-meta" id="fine-modal-member">Borrower: -</p>
                 </div>
                 <div class="form-group mt-3">
@@ -1397,7 +1397,7 @@
     <!-- Scripts -->
     <script src="/static/js/api.js?v=20261201b"></script>
     <script src="/static/js/charts.js?v=20261201b"></script>
-    <script src="/static/js/app.js?v=20261201b"></script>
+    <script src="/static/js/app.js?v=20261203d"></script>
     <script>
         // Initialize Feather icons after render
         document.addEventListener('DOMContentLoaded', () => {

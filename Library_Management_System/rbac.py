@@ -138,7 +138,7 @@ PERMISSION_MODULES = [
     {
         'module': 'fines',
         'label': 'Fines & Dues',
-        'icon': 'dollar-sign',
+        'icon': 'indian-rupee',
         'permissions': [
             {
                 'key': 'fines.view',
