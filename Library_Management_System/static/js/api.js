@@ -6,19 +6,33 @@ const API = {
     async request(url, options = {}) {
         try {
             const config = {
+                credentials: 'same-origin',
                 headers: {
                     'Content-Type': 'application/json',
                     'Accept': 'application/json'
                 },
                 ...options
             };
-            
+
             if (config.body && typeof config.body === 'object') {
                 config.body = JSON.stringify(config.body);
             }
 
             const response = await fetch(url, config);
-            const data = await response.json();
+            let data = {};
+            try {
+                data = await response.json();
+            } catch (e) {
+                data = { success: false, error: `HTTP error ${response.status}` };
+            }
+
+            if (response.status === 401) {
+                sessionStorage.removeItem('irieen_user');
+                if (!window.location.pathname.endsWith('/login')) {
+                    window.location.href = '/login';
+                }
+                throw new Error(data.error || 'Session expired. Please sign in again.');
+            }
 
             if (!response.ok || data.success === false) {
                 throw new Error(data.error || `HTTP error ${response.status}`);
@@ -29,6 +43,22 @@ const API = {
             console.error(`API Error [${url}]:`, error);
             throw error;
         }
+    },
+
+    // Auth & Session
+    getMe() {
+        return this.request('/api/auth/me');
+    },
+
+    getSidebarCounts() {
+        return this.request('/api/sidebar-counts');
+    },
+
+    changeOwnPassword(payload) {
+        return this.request('/api/auth/change-password', {
+            method: 'POST',
+            body: payload
+        });
     },
 
     // Dashboard
@@ -147,6 +177,71 @@ const API = {
         return this.request(`/api/fines/${fineId}/waive`, {
             method: 'POST',
             body: { reason }
+        });
+    },
+
+    // Audit Logs
+    getActivityLogs(params = {}) {
+        const query = new URLSearchParams(params).toString();
+        return this.request(`/api/activity?${query}`);
+    },
+
+    // Users & Hierarchy Management
+    getUsers(params = {}) {
+        const query = new URLSearchParams(params).toString();
+        return this.request(`/api/users?${query}`);
+    },
+
+    createUser(userData) {
+        return this.request('/api/users', {
+            method: 'POST',
+            body: userData
+        });
+    },
+
+    updateUser(id, userData) {
+        return this.request(`/api/users/${id}`, {
+            method: 'PUT',
+            body: userData
+        });
+    },
+
+    updateUserPermissions(id, permissions) {
+        return this.request(`/api/users/${id}/permissions`, {
+            method: 'PUT',
+            body: { permissions }
+        });
+    },
+
+    updateUserStatus(id, status) {
+        return this.request(`/api/users/${id}/status`, {
+            method: 'PATCH',
+            body: { status }
+        });
+    },
+
+    resetUserPassword(id, newPassword) {
+        return this.request(`/api/users/${id}/reset-password`, {
+            method: 'POST',
+            body: { new_password: newPassword }
+        });
+    },
+
+    deleteUser(id) {
+        return this.request(`/api/users/${id}`, {
+            method: 'DELETE'
+        });
+    },
+
+    // Super Admin System Settings & Security
+    getAdminSettings() {
+        return this.request('/api/admin/settings');
+    },
+
+    updateAdminSettings(settingsData) {
+        return this.request('/api/admin/settings', {
+            method: 'PUT',
+            body: settingsData
         });
     }
 };

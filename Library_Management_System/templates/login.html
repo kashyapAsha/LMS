@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>IRIEEN LMS | Librarian Sign In</title>
+    <title>IRIEEN LMS | Portal Sign In</title>
     <meta name="description"
         content="Indian Railways Institute of Electrical Engineering (IRIEEN) Centralized Library Management System Portal.">
 
@@ -19,7 +19,7 @@
     <script src="https://unpkg.com/feather-icons"></script>
 
     <!-- Landing & Login Stylesheet -->
-    <link rel="stylesheet" href="/static/css/login.css">
+    <link rel="stylesheet" href="/static/css/login.css?v=20261201b">
 </head>
 
 <body>
@@ -67,8 +67,13 @@
                             <div class="login-lock-icon">
                                 <i data-feather="lock"></i>
                             </div>
-                            <h2>Librarian Sign In</h2>
-                            <p class="auth-note">Enter your library staff credentials to access the system</p>
+                            <h2>Portal Sign In</h2>
+                            <p class="auth-note">Sign in with your Super Admin, Librarian, or Staff credentials</p>
+                        </div>
+
+                        <div class="maintenance-alert" id="maintenance-alert" style="display:none;">
+                            <i data-feather="shield"></i>
+                            <span>Maintenance Mode active: Only Super Admin access is permitted.</span>
                         </div>
 
                         <!-- Error Alert Message -->
@@ -84,19 +89,19 @@
                                 <div class="input-container">
                                     <i data-feather="user" class="input-leading-icon"></i>
                                     <input type="text" id="username" name="username" class="login-input"
-                                        placeholder="test_1" autocomplete="username" value="test_1" required autofocus>
+                                        placeholder="Enter username (e.g. superadmin, test_1)" autocomplete="username" value="superadmin" required autofocus>
                                 </div>
                             </div>
 
                             <div class="form-field-group">
                                 <div class="field-label-row">
                                     <label class="field-label" for="password">Password</label>
-                                    <span class="default-cred-hint">Default: 123456</span>
+                                    <span class="default-cred-hint" id="cred-hint-text">Role-based access</span>
                                 </div>
                                 <div class="input-container password-container">
                                     <i data-feather="lock" class="input-leading-icon"></i>
                                     <input type="password" id="password" name="password" class="login-input"
-                                        placeholder="••••••" autocomplete="current-password" value="123456" required>
+                                        placeholder="••••••" autocomplete="current-password" value="Admin@123" required>
                                     <button type="button" class="btn-toggle-password" id="btn-toggle-password"
                                         aria-label="Show or hide password" title="Show or hide password">
                                         <i data-feather="eye" class="eye-icon"></i>
@@ -118,16 +123,23 @@
                                 <i data-feather="arrow-right"></i>
                             </button>
 
-                            <!-- Pre-configured Credentials Chip -->
-                            <div class="demo-chip-badge">
-                                <div class="demo-chip-text">
+                            <!-- Hierarchy Quick-Fill Credentials -->
+                            <div class="demo-roles-box">
+                                <div class="demo-roles-header">
                                     <i data-feather="key"></i>
-                                    <span>Demo: <strong>test_1</strong> &bull; <strong>123456</strong></span>
+                                    <span>Quick Fill Hierarchy Accounts</span>
                                 </div>
-                                <button type="button" class="btn-autofill-sm" id="btn-autofill"
-                                    title="Automatically populate login fields">
-                                    <i data-feather="zap"></i> Auto Fill
-                                </button>
+                                <div class="demo-roles-actions">
+                                    <button type="button" class="btn-role-fill" data-user="superadmin" data-pass="Admin@123" title="superadmin / Admin@123">
+                                        Super Admin
+                                    </button>
+                                    <button type="button" class="btn-role-fill" data-user="test_1" data-pass="123456" title="test_1 / 123456">
+                                        Librarian
+                                    </button>
+                                    <button type="button" class="btn-role-fill" data-user="staff_1" data-pass="123456" title="staff_1 / 123456">
+                                        Staff
+                                    </button>
+                                </div>
                             </div>
 
                             <!--   <div class="security-badge">
@@ -151,7 +163,7 @@
     </div>
 
     <!-- Controller Script -->
-    <script src="/static/js/login.js"></script>
+    <script src="/static/js/login.js?v=20261201b"></script>
 </body>
 
 </html>

@@ -248,7 +248,10 @@ i[data-feather] {
 .sidebar.collapsed .nav-group-title,
 .sidebar.collapsed .nav-item span,
 .sidebar.collapsed .nav-pill,
-.sidebar.collapsed .status-info {
+.sidebar.collapsed .status-info,
+.sidebar.collapsed .user-session-meta,
+.sidebar.collapsed .btn-icon-mini,
+.sidebar.collapsed .btn-sidebar-logout span {
     display: none;
 }
 
@@ -432,6 +435,7 @@ i[data-feather] {
    ========================================================== */
 .main-viewport {
     flex: 1;
+    min-width: 0;
     margin-left: var(--sidebar-width);
     display: flex;
     flex-direction: column;

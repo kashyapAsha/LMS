@@ -509,6 +509,75 @@ body {
     color: #ffffff;
 }
 
+.maintenance-alert {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.38);
+    padding: 10px 14px;
+    border-radius: var(--radius-sm);
+    color: #fcd34d;
+    font-size: 0.82rem;
+    font-weight: 500;
+    margin-bottom: 16px;
+}
+
+.maintenance-alert svg {
+    width: 17px;
+    height: 17px;
+    flex-shrink: 0;
+}
+
+.demo-roles-box {
+    background: rgba(99, 102, 241, 0.08);
+    border: 1px dashed rgba(99, 102, 241, 0.3);
+    border-radius: var(--radius-sm);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.demo-roles-header {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: #c7d2fe;
+}
+
+.demo-roles-header svg {
+    width: 14px;
+    height: 14px;
+    color: #818cf8;
+}
+
+.demo-roles-actions {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+}
+
+.btn-role-fill {
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 6px;
+    color: #e2e8f0;
+    font-size: 0.76rem;
+    font-weight: 600;
+    padding: 6px 8px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.btn-role-fill:hover {
+    background: rgba(99, 102, 241, 0.28);
+    border-color: rgba(129, 140, 248, 0.55);
+    color: #ffffff;
+}
+
 /* Submit Button */
 .btn-login {
     width: 100%;

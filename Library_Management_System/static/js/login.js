@@ -1,20 +1,14 @@
 /**
  * IRIEEN Library Management System - Landing & Login Controller
- * Institution: Indian Railways Institute of Electrical Engineering
+ * Server-verified session authentication with hierarchical RBAC
  */
 
 (function () {
     'use strict';
 
-    // Demo/Development Auth Configuration (isolated for easy upgrade to backend DB auth)
-    const AUTH_CONFIG = {
-        VALID_USERNAME: 'test_1',
-        VALID_PASSWORD: '123456',
-        REDIRECT_TARGET: '/dashboard'
-    };
+    const REDIRECT_TARGET = '/dashboard';
 
-    document.addEventListener('DOMContentLoaded', () => {
-        // Initialize Feather icons
+    document.addEventListener('DOMContentLoaded', async () => {
         if (window.feather) {
             feather.replace();
         }
@@ -22,24 +16,42 @@
         const loginForm = document.getElementById('login-form');
         const usernameInput = document.getElementById('username');
         const passwordInput = document.getElementById('password');
+        const rememberMeInput = document.getElementById('remember-me');
         const togglePasswordBtn = document.getElementById('btn-toggle-password');
         const submitBtn = document.getElementById('btn-submit-login');
         const errorAlert = document.getElementById('login-error-alert');
         const errorMessage = document.getElementById('login-error-message');
+        const maintenanceAlert = document.getElementById('maintenance-alert');
 
-        // Check if user is already authenticated in this session
-        const existingSession = sessionStorage.getItem('irieen_user');
-        if (existingSession) {
-            try {
-                const user = JSON.parse(existingSession);
-                if (user && user.username) {
-                    console.log("Active session found, redirecting to dashboard...");
-                    window.location.href = AUTH_CONFIG.REDIRECT_TARGET;
+        // Load public system configuration (library name, maintenance banner)
+        try {
+            const pubRes = await fetch('/api/auth/public-config', { credentials: 'same-origin' });
+            if (pubRes.ok) {
+                const pubData = await pubRes.json();
+                if (pubData.maintenance_mode && maintenanceAlert) {
+                    maintenanceAlert.style.display = 'flex';
+                    if (window.feather) feather.replace();
+                }
+            }
+        } catch (e) {
+            // Non-blocking
+        }
+
+        // Verify active server-side session (never trust sessionStorage alone)
+        try {
+            const meRes = await fetch('/api/auth/me', { credentials: 'same-origin' });
+            if (meRes.ok) {
+                const meData = await meRes.json();
+                if (meData.success && meData.user) {
+                    sessionStorage.setItem('irieen_user', JSON.stringify(meData.user));
+                    window.location.href = REDIRECT_TARGET;
                     return;
                 }
-            } catch (e) {
+            } else {
                 sessionStorage.removeItem('irieen_user');
             }
+        } catch (e) {
+            sessionStorage.removeItem('irieen_user');
         }
 
         // Show/Hide Password Toggle
@@ -61,18 +73,18 @@
             });
         }
 
-        // Auto Fill Demo Credentials
-        const autofillBtn = document.getElementById('btn-autofill');
-        if (autofillBtn && usernameInput && passwordInput) {
-            autofillBtn.addEventListener('click', () => {
-                usernameInput.value = AUTH_CONFIG.VALID_USERNAME;
-                passwordInput.value = AUTH_CONFIG.VALID_PASSWORD;
+        // Quick-Fill Hierarchy Account Buttons
+        document.querySelectorAll('.btn-role-fill').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const u = btn.getAttribute('data-user') || '';
+                const p = btn.getAttribute('data-pass') || '';
+                if (usernameInput) usernameInput.value = u;
+                if (passwordInput) passwordInput.value = p;
                 hideError();
-                passwordInput.focus();
+                usernameInput?.focus();
             });
-        }
+        });
 
-        // Helper to display friendly error messages
         function showError(msg) {
             if (errorMessage) {
                 errorMessage.textContent = msg || 'Invalid username or password.';
@@ -88,19 +100,27 @@
             }
         }
 
-        // Clear error on input change
+        function resetButton() {
+            if (submitBtn) {
+                submitBtn.classList.remove('loading');
+                submitBtn.disabled = false;
+                const btnText = submitBtn.querySelector('.btn-text');
+                if (btnText) btnText.textContent = 'Access Management System';
+            }
+        }
+
         usernameInput?.addEventListener('input', hideError);
         passwordInput?.addEventListener('input', hideError);
 
-        // Handle Login Submission
+        // Handle Login Submission strictly against backend MySQL + Flask session
         loginForm?.addEventListener('submit', async (e) => {
             e.preventDefault();
             hideError();
 
             const username = usernameInput ? usernameInput.value.trim() : '';
             const password = passwordInput ? passwordInput.value : '';
+            const remember_me = rememberMeInput ? Boolean(rememberMeInput.checked) : true;
 
-            // 1. Validation for empty inputs
             if (!username || !password) {
                 showError('Please enter both username and password.');
                 if (!username) {
@@ -111,7 +131,6 @@
                 return;
             }
 
-            // Set button loading state
             if (submitBtn) {
                 submitBtn.classList.add('loading');
                 submitBtn.disabled = true;
@@ -120,79 +139,43 @@
             }
 
             try {
-                // First attempt backend API login
-                let authenticated = false;
-                let userData = null;
+                const response = await fetch('/api/auth/login', {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json'
+                    },
+                    body: JSON.stringify({ username, password, remember_me })
+                });
 
-                try {
-                    const response = await fetch('/api/auth/login', {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'Accept': 'application/json'
-                        },
-                        body: JSON.stringify({ username, password })
-                    });
-
-                    const data = await response.json();
-                    if (response.ok && data.success) {
-                        authenticated = true;
-                        userData = data.user || { username, role: 'Administrator', name: 'IRIEEN Library Admin' };
-                    }
-                } catch (networkErr) {
-                    console.warn("Backend auth endpoint unreachable, falling back to local auth validation:", networkErr);
-                }
-
-                // Fallback verification against isolated AUTH_CONFIG
-                if (!authenticated) {
-                    if (username === AUTH_CONFIG.VALID_USERNAME && password === AUTH_CONFIG.VALID_PASSWORD) {
-                        authenticated = true;
-                        userData = {
-                            username: AUTH_CONFIG.VALID_USERNAME,
-                            role: 'Administrator',
-                            name: 'IRIEEN Library Admin'
-                        };
-                    }
-                }
-
-                if (authenticated) {
-                    // Store authenticated session
+                const data = await response.json();
+                if (response.ok && data.success && data.user) {
                     sessionStorage.setItem('irieen_user', JSON.stringify({
-                        ...userData,
+                        ...data.user,
                         loginTime: new Date().toISOString()
                     }));
 
-                    // Successful transition to dashboard
                     if (submitBtn) {
                         const btnText = submitBtn.querySelector('.btn-text');
                         if (btnText) btnText.textContent = 'Success! Opening Portal...';
                     }
 
                     setTimeout(() => {
-                        window.location.href = AUTH_CONFIG.REDIRECT_TARGET;
-                    }, 400);
+                        window.location.href = REDIRECT_TARGET;
+                    }, 300);
                 } else {
-                    showError('Invalid username or password.');
-                    passwordInput.value = '';
-                    passwordInput.focus();
-
-                    if (submitBtn) {
-                        submitBtn.classList.remove('loading');
-                        submitBtn.disabled = false;
-                        const btnText = submitBtn.querySelector('.btn-text');
-                        if (btnText) btnText.textContent = 'Sign In to Library Portal';
+                    showError(data.error || 'Invalid username or password.');
+                    if (passwordInput) {
+                        passwordInput.value = '';
+                        passwordInput.focus();
                     }
+                    resetButton();
                 }
             } catch (err) {
-                console.error("Login process error:", err);
-                showError('Invalid username or password.');
-
-                if (submitBtn) {
-                    submitBtn.classList.remove('loading');
-                    submitBtn.disabled = false;
-                    const btnText = submitBtn.querySelector('.btn-text');
-                    if (btnText) btnText.textContent = 'Sign In to Library Portal';
-                }
+                console.error('Login request failed:', err);
+                showError('Unable to reach authentication server. Please verify the server is running.');
+                resetButton();
             }
         });
     });

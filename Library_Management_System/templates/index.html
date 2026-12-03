@@ -18,8 +18,8 @@
     <script src="https://unpkg.com/feather-icons"></script>
 
     <!-- Application Stylesheets -->
-    <link rel="stylesheet" href="/static/css/style.css">
-    <link rel="stylesheet" href="/static/css/components.css">
+    <link rel="stylesheet" href="/static/css/style.css?v=20261201c">
+    <link rel="stylesheet" href="/static/css/components.css?v=20261201c">
 </head>
 
 <body>
@@ -88,14 +88,37 @@
                     <i data-feather="activity"></i>
                     <span class="nav-label">Audit Logs</span>
                 </a>
+
+                <div class="nav-group-title" id="nav-admin-group" style="display:none;">ADMINISTRATION</div>
+
+                <a href="#users" class="nav-item" data-tab="users" id="nav-users" style="display:none;">
+                    <i data-feather="shield"></i>
+                    <span class="nav-label">Librarians & Users</span>
+                    <span class="nav-pill" id="badge-total-users">0</span>
+                </a>
+
+                <a href="#settings" class="nav-item" data-tab="settings" id="nav-settings" style="display:none;">
+                    <i data-feather="sliders"></i>
+                    <span class="nav-label">System Settings</span>
+                </a>
             </nav>
 
             <div class="sidebar-footer">
+                <div class="user-session-widget" id="sidebar-user-widget">
+                    <div class="user-avatar-badge" id="sidebar-user-avatar">SA</div>
+                    <div class="user-session-meta">
+                        <span class="user-session-name" id="sidebar-user-name">Loading...</span>
+                        <span class="user-session-role" id="sidebar-user-role">Checking role</span>
+                    </div>
+                    <button class="btn-icon-mini" onclick="app.openOwnPasswordModal()" title="Change My Password" aria-label="Change My Password">
+                        <i data-feather="key"></i>
+                    </button>
+                </div>
                 <div class="db-status-widget">
                     <div class="status-indicator online"></div>
                     <div class="status-info">
                         <span class="status-title">MySQL Database</span>
-                        <span class="status-sub">Connected (Port 3306)</span>
+                        <span class="status-sub">RBAC Active (Port 3306)</span>
                     </div>
                 </div>
                 <button class="btn-sidebar-logout" id="btn-sidebar-logout" onclick="app.logout()" title="Sign out of IRIEEN LMS">
@@ -142,7 +165,7 @@
                         <i data-feather="moon" class="moon-icon"></i>
                     </button>
 
-                    <button class="btn-primary btn-quick-issue" id="btn-quick-issue-nav">
+                    <button class="btn-primary btn-quick-issue" id="btn-quick-issue-nav" data-perm="circulation.issue">
                         <i data-feather="plus-circle"></i>
                         <span>Issue Book</span>
                     </button>
@@ -320,37 +343,44 @@
                                 <h3 class="card-title">Quick Actions</h3>
                             </div>
                             <div class="quick-action-buttons">
-                                <button class="quick-btn btn-action-issue" onclick="app.openIssueModal()">
+                                <button class="quick-btn btn-action-issue" data-perm="circulation.issue" onclick="app.openIssueModal()">
                                     <div class="btn-icon"><i data-feather="plus-circle"></i></div>
                                     <div class="btn-meta">
                                         <strong>Issue Book</strong>
                                         <span>Circulate book to a member</span>
                                     </div>
                                 </button>
-                                <button class="quick-btn btn-action-addbook" onclick="app.openBookModal()">
+                                <button class="quick-btn btn-action-addbook" data-perm="books.create" onclick="app.openBookModal()">
                                     <div class="btn-icon"><i data-feather="book-open"></i></div>
                                     <div class="btn-meta">
                                         <strong>Add New Book</strong>
                                         <span>Add title to catalog</span>
                                     </div>
                                 </button>
-                                <button class="quick-btn btn-action-addmember" onclick="app.openMemberModal()">
+                                <button class="quick-btn btn-action-addmember" data-perm="members.create" onclick="app.openMemberModal()">
                                     <div class="btn-icon"><i data-feather="user-plus"></i></div>
                                     <div class="btn-meta">
                                         <strong>Register Member</strong>
                                         <span>Create patron account</span>
                                     </div>
                                 </button>
-                                <button class="quick-btn btn-action-export" onclick="app.switchTab('reports')">
+                                <button class="quick-btn btn-action-export" data-perm="reports.view" onclick="app.switchTab('reports')">
                                     <div class="btn-icon"><i data-feather="download"></i></div>
                                     <div class="btn-meta">
                                         <strong>Download Reports</strong>
                                         <span>Export CSV statistics</span>
                                     </div>
                                 </button>
+                                <button class="quick-btn btn-action-addmember" data-super-admin="true" onclick="app.switchTab('users')" style="display:none;">
+                                    <div class="btn-icon"><i data-feather="shield"></i></div>
+                                    <div class="btn-meta">
+                                        <strong>Manage Librarians</strong>
+                                        <span>Add, edit, or delete librarians</span>
+                                    </div>
+                                </button>
                             </div>
 
-                            <div class="recent-audit-feed">
+                            <div class="recent-audit-feed" data-perm="activity.view">
                                 <h4 class="feed-title">Recent Activity</h4>
                                 <div class="feed-list" id="dashboard-feed-list">
                                     <!-- Populated dynamically -->
@@ -399,7 +429,7 @@
                                     <i data-feather="list"></i>
                                 </button>
                             </div>
-                            <button class="btn-primary" onclick="app.openBookModal()">
+                            <button class="btn-primary" data-perm="books.create" onclick="app.openBookModal()">
                                 <i data-feather="plus"></i>
                                 <span>Add New Book</span>
                             </button>
@@ -471,7 +501,7 @@
                         </div>
 
                         <div class="toolbar-right">
-                            <button class="btn-primary" onclick="app.openMemberModal()">
+                            <button class="btn-primary" data-perm="members.create" onclick="app.openMemberModal()">
                                 <i data-feather="user-plus"></i>
                                 <span>Register Member</span>
                             </button>
@@ -523,7 +553,7 @@
                         </div>
 
                         <div class="toolbar-right">
-                            <button class="btn-primary" onclick="app.openIssueModal()">
+                            <button class="btn-primary" data-perm="circulation.issue" onclick="app.openIssueModal()">
                                 <i data-feather="plus-circle"></i>
                                 <span>New Loan Issue</span>
                             </button>
@@ -623,7 +653,7 @@
                                     stock.</p>
                                 <div class="report-stats">Format: CSV Spreadsheet</div>
                             </div>
-                            <a href="/api/export/books" class="btn-primary btn-download" download>
+                            <a href="/api/export/books" class="btn-primary btn-download" data-perm="reports.export" download>
                                 <i data-feather="download"></i> Download CSV
                             </a>
                         </div>
@@ -638,7 +668,7 @@
                                     statuses.</p>
                                 <div class="report-stats">Format: CSV Spreadsheet</div>
                             </div>
-                            <a href="/api/export/members" class="btn-primary btn-download" download>
+                            <a href="/api/export/members" class="btn-primary btn-download" data-perm="reports.export" download>
                                 <i data-feather="download"></i> Download CSV
                             </a>
                         </div>
@@ -653,7 +683,7 @@
                                     records.</p>
                                 <div class="report-stats">Format: CSV Spreadsheet</div>
                             </div>
-                            <a href="/api/export/loans" class="btn-primary btn-download" download>
+                            <a href="/api/export/loans" class="btn-primary btn-download" data-perm="reports.export" download>
                                 <i data-feather="download"></i> Download CSV
                             </a>
                         </div>
@@ -668,7 +698,7 @@
                                 </p>
                                 <div class="report-stats">Format: CSV Spreadsheet</div>
                             </div>
-                            <a href="/api/export/fines" class="btn-primary btn-download" download>
+                            <a href="/api/export/fines" class="btn-primary btn-download" data-perm="reports.export" download>
                                 <i data-feather="download"></i> Download CSV
                             </a>
                         </div>
@@ -683,8 +713,7 @@
                         <div class="card-header">
                             <div class="card-title-group">
                                 <h3 class="card-title">System Audit Trail</h3>
-                                <p class="card-subtitle">Chronological record of all library transactions and updates
-                                </p>
+                                <p class="card-subtitle">Chronological record of all library transactions, user hierarchy changes, and security events</p>
                             </div>
                         </div>
                         <div class="card-body">
@@ -693,6 +722,206 @@
                             </div>
                         </div>
                     </div>
+                </section>
+
+                <!-- ================================================ -->
+                <!-- 8. TAB: USER & ACCESS CONTROL (HIERARCHY RBAC) -->
+                <!-- ================================================ -->
+                <section class="tab-pane" id="pane-users">
+                    <div class="hierarchy-banner glass-card mb-3">
+                        <div class="hierarchy-flow">
+                            <span class="role-pill role-super-admin"><i data-feather="award"></i> Super Admin</span>
+                            <i data-feather="arrow-right" class="flow-arrow"></i>
+                            <span class="role-pill role-librarian"><i data-feather="shield"></i> Librarian</span>
+                            <i data-feather="arrow-right" class="flow-arrow"></i>
+                            <span class="role-pill role-staff"><i data-feather="user"></i> Staff / Users</span>
+                        </div>
+                        <p class="hierarchy-caption" id="users-hierarchy-caption">
+                            Manage accounts, assign module/feature permissions, and control active access.
+                        </p>
+                    </div>
+
+                    <div class="toolbar-header">
+                        <div class="toolbar-left">
+                            <div class="search-input-wrap">
+                                <i data-feather="search"></i>
+                                <input type="text" id="users-search-input"
+                                    placeholder="Search by name, username, email, user code..." class="form-control">
+                            </div>
+
+                            <select id="users-role-filter" class="form-select">
+                                <option value="">All Roles</option>
+                                <option value="SUPER_ADMIN">Super Admin</option>
+                                <option value="LIBRARIAN">Librarian</option>
+                                <option value="STAFF">Staff / User</option>
+                            </select>
+
+                            <select id="users-status-filter" class="form-select">
+                                <option value="">All Statuses</option>
+                                <option value="Active">Active</option>
+                                <option value="Inactive">Inactive</option>
+                                <option value="Suspended">Suspended</option>
+                            </select>
+                        </div>
+
+                        <div class="toolbar-right">
+                            <button class="btn-primary" id="btn-create-user" onclick="app.openAddLibrarianModal()">
+                                <i data-feather="user-plus"></i>
+                                <span id="btn-create-user-label">Add Librarian</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="glass-card mt-3">
+                        <div class="table-responsive">
+                            <table class="data-table">
+                                <thead>
+                                    <tr>
+                                        <th>User Code</th>
+                                        <th>User Identity</th>
+                                        <th>Role</th>
+                                        <th>Created By</th>
+                                        <th>Module Permissions</th>
+                                        <th>Status</th>
+                                        <th>Last Login</th>
+                                        <th>Actions</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="users-table-tbody">
+                                    <!-- Populated dynamically -->
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- ================================================ -->
+                <!-- 9. TAB: SYSTEM SETTINGS & SECURITY (SUPER ADMIN) -->
+                <!-- ================================================ -->
+                <section class="tab-pane" id="pane-settings">
+                    <form id="form-admin-settings" onsubmit="app.handleSaveAdminSettings(event)">
+                        <div class="settings-grid">
+                            <!-- Card 1: Library Policy & Operations -->
+                            <div class="glass-card">
+                                <div class="card-header">
+                                    <div class="card-title-group">
+                                        <h3 class="card-title"><i data-feather="book-open"></i> Application & Circulation Policy</h3>
+                                        <p class="card-subtitle">Global defaults applied across all branches and circulation desks</p>
+                                    </div>
+                                </div>
+                                <div class="card-body">
+                                    <div class="form-grid">
+                                        <div class="form-group col-12">
+                                            <label class="form-label" for="set-library-name">Institution / Library Name</label>
+                                            <input type="text" id="set-library-name" class="form-control" required>
+                                        </div>
+                                        <div class="form-group col-4">
+                                            <label class="form-label" for="set-loan-days">Default Loan Days</label>
+                                            <input type="number" id="set-loan-days" class="form-control" min="1" max="365" required>
+                                        </div>
+                                        <div class="form-group col-4">
+                                            <label class="form-label" for="set-fine-per-day">Fine Per Day ($)</label>
+                                            <input type="number" id="set-fine-per-day" class="form-control" min="0" max="500" step="0.25" required>
+                                        </div>
+                                        <div class="form-group col-4">
+                                            <label class="form-label" for="set-max-renewals">Max Renewals</label>
+                                            <input type="number" id="set-max-renewals" class="form-control" min="0" max="20" required>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Card 2: Security & Hierarchy Governance -->
+                            <div class="glass-card">
+                                <div class="card-header">
+                                    <div class="card-title-group">
+                                        <h3 class="card-title"><i data-feather="lock"></i> Security & Hierarchy Governance</h3>
+                                        <p class="card-subtitle">Control delegation boundaries, authentication hardening, and system access</p>
+                                    </div>
+                                </div>
+                                <div class="card-body">
+                                    <div class="settings-toggles-list">
+                                        <label class="setting-toggle-row">
+                                            <div>
+                                                <strong>Allow Librarians to Create & Manage Staff Accounts</strong>
+                                                <small>When enabled, Librarians with staff permissions can register and manage Staff under their account.</small>
+                                            </div>
+                                            <input type="checkbox" id="set-allow-lib-staff" class="toggle-switch">
+                                        </label>
+
+                                        <label class="setting-toggle-row">
+                                            <div>
+                                                <strong>Allow Delegated Librarian Creation / Promotion</strong>
+                                                <small>Global gate required alongside per-Librarian <code>users.create_librarian</code> permission.</small>
+                                            </div>
+                                            <input type="checkbox" id="set-allow-lib-lib" class="toggle-switch">
+                                        </label>
+
+                                        <label class="setting-toggle-row">
+                                            <div>
+                                                <strong>Enforce Librarian Permission Ceiling on Staff</strong>
+                                                <small>Staff permissions are strictly capped by both Super Admin structure and their Librarian's permissions.</small>
+                                            </div>
+                                            <input type="checkbox" id="set-enforce-staff-cap" class="toggle-switch">
+                                        </label>
+
+                                        <label class="setting-toggle-row">
+                                            <div>
+                                                <strong>Require Strong Passwords</strong>
+                                                <small>Enforce uppercase, lowercase, and numeric characters on new accounts and password resets.</small>
+                                            </div>
+                                            <input type="checkbox" id="set-require-strong-pw" class="toggle-switch">
+                                        </label>
+
+                                        <label class="setting-toggle-row warning-toggle">
+                                            <div>
+                                                <strong>Maintenance Mode (Super Admin Exclusive)</strong>
+                                                <small>Immediately blocks Librarian & Staff logins and API requests while keeping Super Admin active.</small>
+                                            </div>
+                                            <input type="checkbox" id="set-maintenance-mode" class="toggle-switch">
+                                        </label>
+                                    </div>
+
+                                    <div class="form-grid mt-3">
+                                        <div class="form-group col-3">
+                                            <label class="form-label" for="set-min-pw-len">Min Password Len</label>
+                                            <input type="number" id="set-min-pw-len" class="form-control" min="4" max="64" required>
+                                        </div>
+                                        <div class="form-group col-3">
+                                            <label class="form-label" for="set-max-attempts">Max Failed Logins</label>
+                                            <input type="number" id="set-max-attempts" class="form-control" min="1" max="50" required>
+                                        </div>
+                                        <div class="form-group col-3">
+                                            <label class="form-label" for="set-lockout-mins">Lockout (Mins)</label>
+                                            <input type="number" id="set-lockout-mins" class="form-control" min="1" max="1440" required>
+                                        </div>
+                                        <div class="form-group col-3">
+                                            <label class="form-label" for="set-session-mins">Session Timeout (Min)</label>
+                                            <input type="number" id="set-session-mins" class="form-control" min="5" max="10080" required>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Card 3: Staff Permission Structure Template -->
+                        <div class="glass-card mt-3">
+                            <div class="card-header">
+                                <div class="card-title-group">
+                                    <h3 class="card-title"><i data-feather="check-square"></i> Super Admin Staff Permission Structure</h3>
+                                    <p class="card-subtitle">Define the maximum set of modules and features that Staff / User accounts are allowed to receive</p>
+                                </div>
+                                <button type="submit" class="btn-primary">
+                                    <i data-feather="save"></i> Save All Settings & Security Policies
+                                </button>
+                            </div>
+                            <div class="card-body">
+                                <div class="perm-matrix-grid" id="settings-staff-perm-matrix">
+                                    <!-- Rendered dynamically -->
+                                </div>
+                            </div>
+                        </div>
+                    </form>
                 </section>
 
             </main>
@@ -1013,13 +1242,162 @@
         </div>
     </div>
 
+    <!-- 7. USER MODAL (CREATE / EDIT ACCOUNT) -->
+    <div class="modal-backdrop" id="modal-user">
+        <div class="modal-dialog modal-lg">
+            <div class="modal-header">
+                <h3 class="modal-title" id="modal-user-title">Create User Account</h3>
+                <button class="modal-close-btn" onclick="app.closeModal('modal-user')">&times;</button>
+            </div>
+            <form id="form-user" onsubmit="app.handleUserSubmit(event)">
+                <input type="hidden" id="user-id" value="">
+                <div class="modal-body">
+                    <div class="form-grid">
+                        <div class="form-group col-6">
+                            <label class="form-label" for="user-fullname-input">Full Name *</label>
+                            <input type="text" id="user-fullname-input" class="form-control" required placeholder="e.g. Priya Sharma">
+                        </div>
+                        <div class="form-group col-6">
+                            <label class="form-label" for="user-username-input">Username *</label>
+                            <input type="text" id="user-username-input" class="form-control" required placeholder="e.g. priya_lib">
+                        </div>
+                        <div class="form-group col-6">
+                            <label class="form-label" for="user-email-input">Email Address *</label>
+                            <input type="email" id="user-email-input" class="form-control" required placeholder="e.g. priya@irieen.org">
+                        </div>
+                        <div class="form-group col-6">
+                            <label class="form-label" for="user-phone-input">Phone Number</label>
+                            <input type="text" id="user-phone-input" class="form-control" placeholder="e.g. +91 98765 43210">
+                        </div>
+                        <div class="form-group col-6">
+                            <label class="form-label" for="user-role-input">Account Role *</label>
+                            <select id="user-role-input" class="form-select" required>
+                                <!-- Populated dynamically based on current user's authority -->
+                            </select>
+                        </div>
+                        <div class="form-group col-6" id="user-status-group">
+                            <label class="form-label" for="user-status-input">Account Status</label>
+                            <select id="user-status-input" class="form-select">
+                                <option value="Active">Active</option>
+                                <option value="Inactive">Inactive</option>
+                                <option value="Suspended">Suspended</option>
+                            </select>
+                        </div>
+                        <div class="form-group col-12" id="user-password-group">
+                            <label class="form-label" id="user-password-label" for="user-password-input">Password *</label>
+                            <input type="password" id="user-password-input" class="form-control" placeholder="Enter password">
+                            <small class="form-hint" id="user-password-hint">Credentials will be used by the user to sign in.</small>
+                        </div>
+                        <div class="form-group col-12">
+                            <label class="form-label" for="user-notes-input">Administrative Notes</label>
+                            <input type="text" id="user-notes-input" class="form-control" placeholder="Department, shift, or delegation notes...">
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn-secondary" onclick="app.closeModal('modal-user')">Cancel</button>
+                    <button type="submit" class="btn-primary" id="btn-submit-user">Save Account</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- 8. PERMISSIONS MATRIX MODAL -->
+    <div class="modal-backdrop" id="modal-permissions">
+        <div class="modal-dialog modal-lg">
+            <div class="modal-header">
+                <div>
+                    <h3 class="modal-title" id="modal-perm-title">Assign Module & Feature Permissions</h3>
+                    <small class="text-muted" id="modal-perm-subtitle"></small>
+                </div>
+                <button class="modal-close-btn" onclick="app.closeModal('modal-permissions')">&times;</button>
+            </div>
+            <form id="form-permissions" onsubmit="app.handlePermissionsSubmit(event)">
+                <input type="hidden" id="perm-user-id" value="">
+                <div class="modal-body">
+                    <div class="perm-modal-toolbar">
+                        <button type="button" class="btn-sm btn-outline" onclick="app.toggleAllModalPermissions(true)">Select All Allowed</button>
+                        <button type="button" class="btn-sm btn-outline" onclick="app.toggleAllModalPermissions(false)">Clear All</button>
+                    </div>
+                    <div class="perm-matrix-grid" id="modal-perm-matrix">
+                        <!-- Dynamically rendered -->
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn-secondary" onclick="app.closeModal('modal-permissions')">Cancel</button>
+                    <button type="submit" class="btn-primary">Save Permissions</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- 9. RESET USER PASSWORD MODAL -->
+    <div class="modal-backdrop" id="modal-reset-password">
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <h3 class="modal-title">Reset User Password</h3>
+                <button class="modal-close-btn" onclick="app.closeModal('modal-reset-password')">&times;</button>
+            </div>
+            <form id="form-reset-password" onsubmit="app.handleResetPasswordSubmit(event)">
+                <input type="hidden" id="reset-pw-user-id" value="">
+                <div class="modal-body">
+                    <p class="mb-3" style="font-size:0.88rem;color:var(--text-secondary);">
+                        Resetting password for <strong id="reset-pw-target-name">-</strong>. All active sessions for this user will be revoked immediately.
+                    </p>
+                    <div class="form-group">
+                        <label class="form-label" for="reset-pw-input">New Password *</label>
+                        <input type="password" id="reset-pw-input" class="form-control" required placeholder="Enter new password">
+                    </div>
+                    <div class="form-group mt-3">
+                        <label class="form-label" for="reset-pw-confirm">Confirm New Password *</label>
+                        <input type="password" id="reset-pw-confirm" class="form-control" required placeholder="Re-enter new password">
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn-secondary" onclick="app.closeModal('modal-reset-password')">Cancel</button>
+                    <button type="submit" class="btn-primary">Reset Password</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- 10. CHANGE OWN PASSWORD MODAL -->
+    <div class="modal-backdrop" id="modal-change-own-password">
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <h3 class="modal-title">Change My Password</h3>
+                <button class="modal-close-btn" onclick="app.closeModal('modal-change-own-password')">&times;</button>
+            </div>
+            <form id="form-own-password" onsubmit="app.handleOwnPasswordSubmit(event)">
+                <div class="modal-body">
+                    <div class="form-group">
+                        <label class="form-label" for="own-pw-current">Current Password *</label>
+                        <input type="password" id="own-pw-current" class="form-control" required>
+                    </div>
+                    <div class="form-group mt-3">
+                        <label class="form-label" for="own-pw-new">New Password *</label>
+                        <input type="password" id="own-pw-new" class="form-control" required>
+                    </div>
+                    <div class="form-group mt-3">
+                        <label class="form-label" for="own-pw-confirm">Confirm New Password *</label>
+                        <input type="password" id="own-pw-confirm" class="form-control" required>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn-secondary" onclick="app.closeModal('modal-change-own-password')">Cancel</button>
+                    <button type="submit" class="btn-primary">Update Password</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <!-- TOAST NOTIFICATION CONTAINER -->
     <div class="toast-container" id="toast-container"></div>
 
     <!-- Scripts -->
-    <script src="/static/js/api.js"></script>
-    <script src="/static/js/charts.js"></script>
-    <script src="/static/js/app.js"></script>
+    <script src="/static/js/api.js?v=20261201b"></script>
+    <script src="/static/js/charts.js?v=20261201b"></script>
+    <script src="/static/js/app.js?v=20261201b"></script>
     <script>
         // Initialize Feather icons after render
         document.addEventListener('DOMContentLoaded', () => {

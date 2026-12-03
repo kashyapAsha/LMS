@@ -3,17 +3,29 @@ import csv
 import io
 import datetime
 from datetime import date, timedelta
-from flask import Flask, render_template, request, jsonify, Response, send_from_directory
+from flask import Flask, render_template, request, jsonify, Response, redirect, g
 from flask_cors import CORS
 from config import Config
 from database import (
-    get_db_connection, query_db, execute_db, insert_db, 
-    log_activity, sync_overdue_loans_and_fines
+    get_db_connection, query_db, execute_db, insert_db,
+    log_activity, sync_overdue_loans_and_fines, ensure_rbac_schema
 )
+from auth_guard import load_authenticated_user, require_permission
+from admin_routes import admin_bp
 
 app = Flask(__name__, template_folder='templates', static_folder='static')
 app.config.from_object(Config)
-CORS(app)
+app.config['SESSION_COOKIE_HTTPONLY'] = True
+app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(hours=8)
+app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 0
+CORS(app, supports_credentials=True)
+
+# Initialize/migrate RBAC tables & default hierarchy accounts
+ensure_rbac_schema()
+
+# Register auth, user hierarchy, settings, and activity endpoints
+app.register_blueprint(admin_bp)
 
 # Helper to serialize date/datetime in dicts
 def serialize_row(row):
@@ -30,11 +42,21 @@ def serialize_row(row):
 def serialize_rows(rows):
     return [serialize_row(r) for r in rows] if rows else []
 
-# Request hook to sync overdues on access
+PUBLIC_API_PATHS = {
+    '/api/auth/login',
+    '/api/auth/logout',
+    '/api/auth/public-config',
+}
+
+# Request hook: authenticate API calls & sync overdues
 @app.before_request
 def before_request():
     if request.path.startswith('/api/'):
-        # Periodically keep overdue status and fine ledger in sync
+        if request.path in PUBLIC_API_PATHS:
+            return None
+        _, _, _, err = load_authenticated_user()
+        if err:
+            return err
         sync_overdue_loans_and_fines()
 
 # -------------------------------------------------------------
@@ -48,51 +70,19 @@ def landing():
 @app.route('/dashboard')
 @app.route('/app')
 def dashboard():
+    _, _, _, err = load_authenticated_user()
+    if err:
+        return redirect('/login')
     return render_template('index.html')
-
-# -------------------------------------------------------------
-# Authentication API
-# -------------------------------------------------------------
-@app.route('/api/auth/login', methods=['POST'])
-def api_login():
-    try:
-        data = request.get_json() or {}
-        username = str(data.get('username', '')).strip()
-        password = str(data.get('password', ''))
-        
-        # Validate against demo credentials
-        if username == 'test_1' and password == '123456':
-            log_activity('USER_LOGIN', f"User '{username}' logged in successfully", 'AUTH', None)
-            return jsonify({
-                'success': True,
-                'message': 'Authentication successful',
-                'user': {
-                    'username': 'test_1',
-                    'role': 'Administrator',
-                    'name': 'IRIEEN Library Admin'
-                }
-            })
-        else:
-            return jsonify({
-                'success': False,
-                'error': 'Invalid username or password.'
-            }), 401
-    except Exception as e:
-        return jsonify({'success': False, 'error': 'Invalid username or password.'}), 400
-
-@app.route('/api/auth/logout', methods=['POST'])
-def api_logout():
-    try:
-        return jsonify({'success': True, 'message': 'Logged out successfully'})
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
 
 # -------------------------------------------------------------
 # 1. Dashboard & Analytics APIs
 # -------------------------------------------------------------
 @app.route('/api/dashboard/stats', methods=['GET'])
+@require_permission('dashboard.view')
 def get_dashboard_stats():
     try:
+        fine_per_day = float(getattr(g, 'app_settings', {}).get('fine_per_day', Config.FINE_PER_DAY))
         # Books metrics
         book_stats = query_db("""
             SELECT 
@@ -129,13 +119,16 @@ def get_dashboard_stats():
             FROM fines
         """, one=True)
         
-        # Recent activities
-        activities = query_db("""
-            SELECT id, action_type, description, entity_type, entity_id, created_at 
-            FROM activity_logs 
-            ORDER BY created_at DESC 
-            LIMIT 10
-        """)
+        # Recent activities (only if permitted)
+        activities = []
+        if g.effective_permissions.get('activity.view', False):
+            activities = query_db("""
+                SELECT id, action_type, description, entity_type, entity_id,
+                       actor_username, actor_role, created_at 
+                FROM activity_logs 
+                ORDER BY created_at DESC 
+                LIMIT 10
+            """)
         
         # Overdue alerts
         overdue_list = query_db("""
@@ -143,7 +136,7 @@ def get_dashboard_stats():
                    b.title AS book_title, b.cover_color,
                    m.full_name AS member_name, m.email AS member_email, m.phone AS member_phone,
                    DATEDIFF(CURDATE(), l.due_date) AS days_overdue,
-                   COALESCE(f.amount, DATEDIFF(CURDATE(), l.due_date) * 1.0) AS fine_amount
+                   COALESCE(f.amount, DATEDIFF(CURDATE(), l.due_date) * %s) AS fine_amount
             FROM loans l
             JOIN books b ON l.book_id = b.id
             JOIN members m ON l.member_id = m.id
@@ -151,7 +144,7 @@ def get_dashboard_stats():
             WHERE l.status = 'OVERDUE'
             ORDER BY l.due_date ASC
             LIMIT 5
-        """)
+        """, (fine_per_day,))
 
         return jsonify({
             'success': True,
@@ -168,6 +161,7 @@ def get_dashboard_stats():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/dashboard/charts', methods=['GET'])
+@require_permission('dashboard.view')
 def get_dashboard_charts():
     try:
         # Category breakdown with book & loan counts
@@ -207,6 +201,7 @@ def get_dashboard_charts():
 # 2. Books APIs
 # -------------------------------------------------------------
 @app.route('/api/books', methods=['GET'])
+@require_permission('books.view', 'circulation.issue', any_of=True)
 def get_books():
     try:
         search = request.args.get('search', '').strip()
@@ -254,6 +249,7 @@ def get_books():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/books/<int:book_id>', methods=['GET'])
+@require_permission('books.view')
 def get_book_details(book_id):
     try:
         book = query_db("""
@@ -285,6 +281,7 @@ def get_book_details(book_id):
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/books', methods=['POST'])
+@require_permission('books.create')
 def add_book():
     try:
         data = request.json or {}
@@ -321,6 +318,7 @@ def add_book():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/books/<int:book_id>', methods=['PUT'])
+@require_permission('books.edit')
 def update_book(book_id):
     try:
         data = request.json or {}
@@ -368,6 +366,7 @@ def update_book(book_id):
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/books/<int:book_id>', methods=['DELETE'])
+@require_permission('books.delete')
 def delete_book(book_id):
     try:
         existing = query_db("SELECT title FROM books WHERE id = %s", (book_id,), one=True)
@@ -395,6 +394,8 @@ def delete_book(book_id):
 @app.route('/api/categories', methods=['GET', 'POST'])
 def manage_categories():
     if request.method == 'GET':
+        if not (g.current_user['role'] == 'SUPER_ADMIN' or any(g.effective_permissions.get(k) for k in ('books.view', 'books.create', 'books.edit', 'dashboard.view', 'circulation.issue'))):
+            return jsonify({'success': False, 'error': 'Access denied: insufficient permissions.'}), 403
         try:
             cats = query_db("""
                 SELECT c.*, COUNT(b.id) AS book_count, COALESCE(SUM(b.total_copies), 0) AS total_copies
@@ -407,6 +408,8 @@ def manage_categories():
         except Exception as e:
             return jsonify({'success': False, 'error': str(e)}), 500
     else:
+        if not (g.current_user['role'] == 'SUPER_ADMIN' or g.effective_permissions.get('books.create')):
+            return jsonify({'success': False, 'error': 'Access denied: books.create permission required.'}), 403
         try:
             data = request.json or {}
             name = data.get('name', '').strip()
@@ -431,6 +434,7 @@ def manage_categories():
 # 3. Members APIs
 # -------------------------------------------------------------
 @app.route('/api/members', methods=['GET'])
+@require_permission('members.view', 'circulation.issue', any_of=True)
 def get_members():
     try:
         search = request.args.get('search', '').strip()
@@ -469,6 +473,7 @@ def get_members():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/members/<int:member_id>', methods=['GET'])
+@require_permission('members.view')
 def get_member_profile(member_id):
     try:
         member = query_db("SELECT * FROM members WHERE id = %s", (member_id,), one=True)
@@ -504,6 +509,7 @@ def get_member_profile(member_id):
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/members', methods=['POST'])
+@require_permission('members.create')
 def register_member():
     try:
         data = request.json or {}
@@ -550,6 +556,7 @@ def register_member():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/members/<int:member_id>', methods=['PUT'])
+@require_permission('members.edit')
 def update_member(member_id):
     try:
         data = request.json or {}
@@ -578,6 +585,7 @@ def update_member(member_id):
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/members/<int:member_id>', methods=['DELETE'])
+@require_permission('members.delete')
 def delete_member(member_id):
     try:
         existing = query_db("SELECT full_name, member_code FROM members WHERE id = %s", (member_id,), one=True)
@@ -616,6 +624,7 @@ def delete_member(member_id):
 # 4. Loans (Circulation) APIs
 # -------------------------------------------------------------
 @app.route('/api/loans', methods=['GET'])
+@require_permission('circulation.view')
 def get_loans():
     try:
         status_filter = request.args.get('status', 'ALL').upper()
@@ -653,12 +662,14 @@ def get_loans():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/loans/issue', methods=['POST'])
+@require_permission('circulation.issue')
 def issue_book():
     try:
         data = request.json or {}
         book_id = int(data.get('book_id', 0))
         member_id = int(data.get('member_id', 0))
-        loan_days = int(data.get('loan_days', Config.DEFAULT_LOAN_DAYS))
+        default_days = int(getattr(g, 'app_settings', {}).get('default_loan_days', Config.DEFAULT_LOAN_DAYS))
+        loan_days = int(data.get('loan_days', default_days))
         notes = data.get('notes', '').strip() or None
         
         if not book_id or not member_id:
@@ -723,6 +734,7 @@ def issue_book():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/loans/<int:loan_id>/return', methods=['POST'])
+@require_permission('circulation.return')
 def return_book(loan_id):
     try:
         data = request.json or {}
@@ -745,8 +757,9 @@ def return_book(loan_id):
         due_date = loan['due_date']
         
         # Overdue calculation
+        fine_per_day = float(getattr(g, 'app_settings', {}).get('fine_per_day', Config.FINE_PER_DAY))
         days_late = max(0, (today - due_date).days)
-        fine_amount = days_late * Config.FINE_PER_DAY
+        fine_amount = days_late * fine_per_day
         
         # Mark loan returned
         execute_db("""
@@ -770,7 +783,7 @@ def return_book(loan_id):
                 insert_db("""
                     INSERT INTO fines (loan_id, member_id, amount, fine_rate_per_day, days_overdue, status, notes)
                     VALUES (%s, %s, %s, %s, %s, 'UNPAID', %s)
-                """, (loan_id, loan['member_id'], fine_amount, Config.FINE_PER_DAY, days_late, f"{days_late} days overdue at return"))
+                """, (loan_id, loan['member_id'], fine_amount, fine_per_day, days_late, f"{days_late} days overdue at return"))
                 
             fine_message = f" (Overdue by {days_late} days. Fine of ${fine_amount:.2f} recorded)"
             
@@ -786,6 +799,7 @@ def return_book(loan_id):
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/loans/<int:loan_id>/renew', methods=['POST'])
+@require_permission('circulation.renew')
 def renew_loan(loan_id):
     try:
         loan = query_db("""
@@ -800,11 +814,13 @@ def renew_loan(loan_id):
             return jsonify({'success': False, 'error': 'Loan record not found'}), 404
         if loan['status'] == 'RETURNED':
             return jsonify({'success': False, 'error': 'Cannot renew a returned loan.'}), 400
-        if loan['renew_count'] >= Config.MAX_RENEWALS:
-            return jsonify({'success': False, 'error': f'Maximum renewals ({Config.MAX_RENEWALS}) reached for this loan.'}), 400
+        max_renewals = int(getattr(g, 'app_settings', {}).get('max_renewals', Config.MAX_RENEWALS))
+        default_loan_days = int(getattr(g, 'app_settings', {}).get('default_loan_days', Config.DEFAULT_LOAN_DAYS))
+        if loan['renew_count'] >= max_renewals:
+            return jsonify({'success': False, 'error': f'Maximum renewals ({max_renewals}) reached for this loan.'}), 400
             
         # Extend due date by standard duration
-        new_due_date = loan['due_date'] + timedelta(days=Config.DEFAULT_LOAN_DAYS)
+        new_due_date = loan['due_date'] + timedelta(days=default_loan_days)
         new_status = 'ISSUED' if new_due_date >= date.today() else 'OVERDUE'
         
         execute_db("""
@@ -828,6 +844,7 @@ def renew_loan(loan_id):
 # 5. Fines APIs
 # -------------------------------------------------------------
 @app.route('/api/fines', methods=['GET'])
+@require_permission('fines.view')
 def get_fines():
     try:
         status = request.args.get('status', 'ALL').upper()
@@ -861,6 +878,7 @@ def get_fines():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/fines/<int:fine_id>/pay', methods=['POST'])
+@require_permission('fines.pay')
 def pay_fine(fine_id):
     try:
         data = request.json or {}
@@ -894,6 +912,7 @@ def pay_fine(fine_id):
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/fines/<int:fine_id>/waive', methods=['POST'])
+@require_permission('fines.waive')
 def waive_fine(fine_id):
     try:
         data = request.json or {}
@@ -922,6 +941,7 @@ def waive_fine(fine_id):
 # 6. Export APIs (CSV Generation)
 # -------------------------------------------------------------
 @app.route('/api/export/<string:report_type>', methods=['GET'])
+@require_permission('reports.export')
 def export_report(report_type):
     try:
         output = io.StringIO()
