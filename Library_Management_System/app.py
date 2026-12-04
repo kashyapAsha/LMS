@@ -55,7 +55,7 @@ OVERDUE_SYNC_PREFIXES = ('/api/dashboard', '/api/loans', '/api/fines', '/api/sid
 @app.before_request
 def before_request():
     if request.path.startswith('/api/'):
-        if request.path in PUBLIC_API_PATHS:
+        if request.path in PUBLIC_API_PATHS or request.path.startswith('/api/public/'):
             return None
         _, _, _, err = load_authenticated_user()
         if err:
@@ -113,6 +113,10 @@ def optimize_response(response):
 def landing():
     return render_template('login.html')
 
+@app.route('/catalog')
+def public_catalog_page():
+    return render_template('catalog.html')
+
 @app.route('/dashboard')
 @app.route('/app')
 def dashboard():
@@ -120,6 +124,94 @@ def dashboard():
     if err:
         return redirect('/login')
     return render_template('index.html')
+
+# -------------------------------------------------------------
+# 0. Public View-Only Book Catalog APIs (No Login Required)
+# -------------------------------------------------------------
+@app.route('/api/public/categories', methods=['GET'])
+def get_public_categories():
+    try:
+        cats = query_db("""
+            SELECT c.id, c.name, c.description, c.icon, c.color,
+                   COUNT(b.id) AS book_count,
+                   COALESCE(SUM(b.total_copies), 0) AS total_copies
+            FROM categories c
+            LEFT JOIN books b ON b.category_id = c.id
+            GROUP BY c.id, c.name, c.description, c.icon, c.color
+            ORDER BY c.name ASC
+        """)
+        return jsonify({'success': True, 'data': serialize_rows(cats)})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/public/books', methods=['GET'])
+def get_public_books():
+    try:
+        search = request.args.get('search', '').strip()
+        category_id = request.args.get('category_id', '')
+        availability = request.args.get('availability', 'all')
+        sort_by = request.args.get('sort_by', 'newest')
+
+        # Intentionally excludes shelf_location for public view-only catalog
+        query = """
+            SELECT b.id, b.isbn, b.title, b.author, b.category_id, b.publisher,
+                   b.publication_year, b.total_copies, b.available_copies,
+                   b.description, b.cover_color, b.created_at,
+                   c.name AS category_name, c.color AS category_color, c.icon AS category_icon
+            FROM books b
+            LEFT JOIN categories c ON b.category_id = c.id
+            WHERE 1=1
+        """
+        params = []
+
+        if search:
+            query += " AND (b.title LIKE %s OR b.author LIKE %s OR b.isbn LIKE %s OR b.publisher LIKE %s)"
+            pattern = f"%{search}%"
+            params.extend([pattern, pattern, pattern, pattern])
+
+        if category_id and category_id.isdigit():
+            query += " AND b.category_id = %s"
+            params.append(int(category_id))
+
+        if availability == 'available':
+            query += " AND b.available_copies > 0"
+        elif availability == 'unavailable':
+            query += " AND b.available_copies = 0"
+
+        if sort_by == 'title_asc':
+            query += " ORDER BY b.title ASC"
+        elif sort_by == 'author_asc':
+            query += " ORDER BY b.author ASC"
+        elif sort_by == 'copies_desc':
+            query += " ORDER BY b.total_copies DESC"
+        else:
+            query += " ORDER BY b.id DESC"
+
+        books = query_db(query, params)
+        return jsonify({'success': True, 'count': len(books), 'data': serialize_rows(books)})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/public/books/<int:book_id>', methods=['GET'])
+def get_public_book_details(book_id):
+    try:
+        # Intentionally excludes shelf_location and member borrowing history
+        book = query_db("""
+            SELECT b.id, b.isbn, b.title, b.author, b.category_id, b.publisher,
+                   b.publication_year, b.total_copies, b.available_copies,
+                   b.description, b.cover_color, b.created_at,
+                   c.name AS category_name, c.color AS category_color, c.icon AS category_icon
+            FROM books b
+            LEFT JOIN categories c ON b.category_id = c.id
+            WHERE b.id = %s
+        """, (book_id,), one=True)
+
+        if not book:
+            return jsonify({'success': False, 'error': 'Book not found'}), 404
+
+        return jsonify({'success': True, 'data': serialize_row(book)})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
 
 # -------------------------------------------------------------
 # 1. Dashboard & Analytics APIs

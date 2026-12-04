@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>IRIEEN_LMS | Book Catalog</title>
+    <meta name="description"
+        content="Indian Railways Institute of Electrical Engineering (IRIEEN) Public View-Only Library Book Catalog.">
+
+    <!-- Google Fonts: Inter & Outfit -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link
+        href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Outfit:wght@500;600;700;800&display=swap"
+        rel="stylesheet">
+
+    <!-- Feather Icons CDN -->
+    <script src="https://unpkg.com/feather-icons"></script>
+
+    <!-- Stylesheets -->
+    <link rel="stylesheet" href="/static/css/style.css?v=20261201c">
+    <link rel="stylesheet" href="/static/css/components.css?v=20261201c">
+    <link rel="stylesheet" href="/static/css/login.css?v=20261204b">
+    <link rel="stylesheet" href="/static/css/catalog.css?v=20261204b">
+</head>
+
+<body>
+    <div class="public-catalog-wrapper">
+        <!-- Top Header matching Landing Page -->
+        <header class="landing-header catalog-header">
+            <div class="header-container">
+                <a href="/" class="institution-branding">
+                    <div class="crest-badge">
+                        <i data-feather="book-open"></i>
+                    </div>
+                    <div class="crest-titles">
+                        <h1>IRIEEN_<span>LMS</span></h1>
+                    </div>
+                </a>
+
+                <div class="header-right-actions">
+                    <a href="/catalog" class="header-nav-btn active" id="btn-header-catalog">
+                        <i data-feather="book"></i>
+                        <span>Book Catalog</span>
+                    </a>
+                    <a href="/login" class="header-nav-btn" id="btn-header-login">
+                        <i data-feather="log-in"></i>
+                        <span>Login</span>
+                    </a>
+                </div>
+            </div>
+        </header>
+
+        <!-- Main Public Catalog Content -->
+        <main class="public-catalog-main">
+            <div class="catalog-hero-bar">
+                <div>
+                    <h2 class="catalog-page-title">Library Books Catalog</h2>
+                    <p class="catalog-page-subtitle">View-only public catalog &mdash; search titles, browse categories, and check live stock availability.</p>
+                </div>
+                <span class="view-only-pill">
+                    <i data-feather="eye"></i>
+                    <span>View Only Access</span>
+                </span>
+            </div>
+
+            <div class="toolbar-header">
+                <div class="toolbar-left">
+                    <div class="search-input-wrap">
+                        <i data-feather="search"></i>
+                        <input type="text" id="public-books-search"
+                            placeholder="Search by title, author, ISBN, publisher..." class="form-control">
+                    </div>
+
+                    <select id="public-category-filter" class="form-select">
+                        <option value="">All Categories</option>
+                    </select>
+
+                    <select id="public-avail-filter" class="form-select">
+                        <option value="all">All Copies</option>
+                        <option value="available">Available Now</option>
+                        <option value="unavailable">Fully Borrowed</option>
+                    </select>
+
+                    <select id="public-sort-filter" class="form-select">
+                        <option value="newest">Sort: Recently Added</option>
+                        <option value="title_asc">Title (A - Z)</option>
+                        <option value="author_asc">Author (A - Z)</option>
+                        <option value="copies_desc">Copies (High to Low)</option>
+                    </select>
+                </div>
+
+                <div class="toolbar-right">
+                    <div class="view-mode-toggle">
+                        <button class="btn-icon-toggle active" id="public-view-grid" title="Grid View">
+                            <i data-feather="grid"></i>
+                        </button>
+                        <button class="btn-icon-toggle" id="public-view-table" title="Table View">
+                            <i data-feather="list"></i>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Category Chips -->
+            <div class="category-chips-bar" id="public-category-chips"></div>
+
+            <!-- Books Grid View -->
+            <div class="books-grid-container" id="public-books-grid"></div>
+
+            <!-- Books Table View (View-Only) -->
+            <div class="books-table-container d-none" id="public-books-table">
+                <div class="glass-card">
+                    <div class="table-responsive">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>Cover</th>
+                                    <th>Title & Details</th>
+                                    <th>Author</th>
+                                    <th>Category</th>
+                                    <th>ISBN</th>
+                                    <th>Stock</th>
+                                </tr>
+                            </thead>
+                            <tbody id="public-books-tbody"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </main>
+
+        <footer class="landing-footer catalog-footer">
+            <div class="footer-content">
+                <span>&copy; 2026 / IRIEEN Library Management System. All rights reserved.</span>
+            </div>
+        </footer>
+    </div>
+
+    <script src="/static/js/catalog.js?v=20261204b"></script>
+</body>
+
+</html>

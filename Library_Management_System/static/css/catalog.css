@@ -1,0 +1,130 @@
+/* ==========================================================
+   IRIEEN_LMS - PUBLIC VIEW-ONLY BOOK CATALOG STYLES
+   ========================================================== */
+
+html,
+body {
+    color: var(--text-primary);
+    background-color: var(--bg-base);
+    background-image: none;
+}
+
+.public-catalog-wrapper {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-base);
+    color: var(--text-primary);
+}
+
+.catalog-header {
+    background: #0f172a;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+    position: sticky;
+    top: 0;
+    z-index: 90;
+}
+
+.public-catalog-main {
+    flex: 1;
+    width: 100%;
+    max-width: 1400px;
+    margin: 0 auto;
+    padding: 28px 24px 40px;
+}
+
+.catalog-hero-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    margin-bottom: 22px;
+}
+
+.catalog-page-title {
+    font-size: 1.5rem;
+    font-weight: 800;
+    color: var(--text-primary);
+}
+
+.catalog-page-subtitle {
+    font-size: 0.86rem;
+    color: var(--text-secondary);
+    margin-top: 2px;
+}
+
+.view-only-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 14px;
+    border-radius: var(--radius-full);
+    background: rgba(99, 102, 241, 0.12);
+    border: 1px solid rgba(99, 102, 241, 0.25);
+    color: var(--primary);
+    font-size: 0.78rem;
+    font-weight: 600;
+}
+
+.view-only-pill svg {
+    width: 14px;
+    height: 14px;
+}
+
+.public-catalog-main .book-card {
+    color: var(--text-primary);
+}
+
+.public-catalog-main .book-stock-progress {
+    margin-bottom: 2px;
+}
+
+.public-catalog-main .stock-label-row {
+    color: var(--text-secondary);
+}
+
+.public-catalog-main .stock-label-row strong {
+    color: var(--text-primary);
+    font-weight: 700;
+}
+
+.public-catalog-main .data-table td,
+.public-catalog-main .data-table th {
+    color: var(--text-primary);
+}
+
+.public-catalog-main .category-chips-bar {
+    flex-wrap: wrap;
+    overflow-x: visible;
+    padding-bottom: 4px;
+}
+
+.public-catalog-main .form-control,
+.public-catalog-main .form-select {
+    color: var(--text-primary);
+    background: var(--bg-surface);
+}
+
+.catalog-header .header-right-actions {
+    flex-shrink: 0;
+}
+
+.catalog-header .header-nav-btn {
+    white-space: nowrap;
+}
+
+.catalog-footer {
+    background: #0f172a;
+}
+
+@media (max-width: 640px) {
+    .public-catalog-main {
+        padding: 18px 14px 28px;
+    }
+
+    .header-nav-btn {
+        padding: 7px 11px;
+        font-size: 0.78rem;
+    }
+}
