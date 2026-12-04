@@ -481,7 +481,7 @@
                             <div class="search-input-wrap">
                                 <i data-feather="search"></i>
                                 <input type="text" id="members-search-input"
-                                    placeholder="Search members by name, code, email, phone..." class="form-control">
+                                    placeholder="Search members by name, code, emp ID, phone, zone..." class="form-control">
                             </div>
 
                             <select id="members-type-filter" class="form-select">
@@ -552,12 +552,14 @@
                             </div>
                         </div>
 
+                        <!--
                         <div class="toolbar-right">
                             <button class="btn-primary" data-perm="circulation.issue" onclick="app.openIssueModal()">
                                 <i data-feather="plus-circle"></i>
                                 <span>New Loan Issue</span>
                             </button>
                         </div>
+                        -->
                     </div>
 
                     <!-- Circulation Table -->
@@ -1044,15 +1046,27 @@
                         </div>
 
                         <div class="form-group col-6">
-                            <label class="form-label" for="member-email-input">Email Address *</label>
-                            <input type="email" id="member-email-input" class="form-control" required
-                                placeholder="e.g. eleanor.vance@example.edu">
+                            <label class="form-label" for="member-email-input">Emp ID *</label>
+                            <input type="text" id="member-email-input" class="form-control" required
+                                placeholder="e.g. EMP-1042">
                         </div>
 
                         <div class="form-group col-6">
                             <label class="form-label" for="member-phone-input">Phone Number *</label>
                             <input type="text" id="member-phone-input" class="form-control" required
-                                placeholder="e.g. +1 (555) 019-2834">
+                                placeholder="e.g. +91 98765 43210">
+                        </div>
+
+                        <div class="form-group col-6">
+                            <label class="form-label" for="member-designation-input">Designation</label>
+                            <input type="text" id="member-designation-input" class="form-control"
+                                placeholder="e.g. Senior Section Engineer">
+                        </div>
+
+                        <div class="form-group col-6">
+                            <label class="form-label" for="member-zone-input">Railway Zone/Division</label>
+                            <input type="text" id="member-zone-input" class="form-control"
+                                placeholder="e.g. Central Railway / Mumbai">
                         </div>
 
                         <div class="form-group col-6">
@@ -1397,7 +1411,7 @@
     <!-- Scripts -->
     <script src="/static/js/api.js?v=20261201b"></script>
     <script src="/static/js/charts.js?v=20261201b"></script>
-    <script src="/static/js/app.js?v=20261203e"></script>
+    <script src="/static/js/app.js?v=20261204b"></script>
     <script>
         // Initialize Feather icons after render
         document.addEventListener('DOMContentLoaded', () => {

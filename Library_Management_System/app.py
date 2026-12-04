@@ -504,9 +504,9 @@ def get_members():
         params = []
         
         if search:
-            query += " AND (m.full_name LIKE %s OR m.member_code LIKE %s OR m.email LIKE %s OR m.phone LIKE %s)"
+            query += " AND (m.full_name LIKE %s OR m.member_code LIKE %s OR m.email LIKE %s OR m.phone LIKE %s OR m.designation LIKE %s OR m.railway_zone_division LIKE %s)"
             pattern = f"%{search}%"
-            params.extend([pattern, pattern, pattern, pattern])
+            params.extend([pattern, pattern, pattern, pattern, pattern, pattern])
             
         if membership_type:
             query += " AND m.membership_type = %s"
@@ -564,9 +564,11 @@ def register_member():
     try:
         data = request.json or {}
         full_name = data.get('full_name', '').strip()
-        email = data.get('email', '').strip()
+        email = (data.get('emp_id') or data.get('email') or '').strip()
         phone = data.get('phone', '').strip()
-        address = data.get('address', '').strip() or None
+        designation = (data.get('designation') or '').strip() or None
+        railway_zone_division = (data.get('railway_zone_division') or '').strip() or None
+        address = (data.get('address') or '').strip() or None
         membership_type = data.get('membership_type', 'Student')
         
         type_limits = {'Student': 5, 'Faculty': 10, 'Premium': 8, 'Standard': 3}
@@ -574,11 +576,11 @@ def register_member():
         status = data.get('status', 'Active')
         
         if not full_name or not email or not phone:
-            return jsonify({'success': False, 'error': 'Name, email, and phone are required fields.'}), 400
+            return jsonify({'success': False, 'error': 'Name, Emp ID, and phone are required fields.'}), 400
             
-        # Check duplicate email
+        # Check duplicate Emp ID / email
         if query_db("SELECT id FROM members WHERE email = %s", (email,), one=True):
-            return jsonify({'success': False, 'error': f'Member with email {email} already exists.'}), 400
+            return jsonify({'success': False, 'error': f'Member with Emp ID {email} already exists.'}), 400
             
         # Generate member code
         last_id = query_db("SELECT COALESCE(MAX(id), 0) + 1001 AS next_seq FROM members", one=True)['next_seq']
@@ -588,11 +590,11 @@ def register_member():
         expiry = today + timedelta(days=365) # 1 year validity default
         
         new_id = insert_db("""
-            INSERT INTO members (member_code, full_name, email, phone, address, membership_type, 
-                                 max_books_allowed, status, joined_date, expiry_date)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        """, (member_code, full_name, email, phone, address, membership_type,
-              max_books, status, today, expiry))
+            INSERT INTO members (member_code, full_name, email, phone, designation, railway_zone_division,
+                                 address, membership_type, max_books_allowed, status, joined_date, expiry_date)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """, (member_code, full_name, email, phone, designation, railway_zone_division,
+              address, membership_type, max_books, status, today, expiry))
               
         log_activity('MEMBER_REGISTERED', f'Registered {membership_type} member: {full_name} ({member_code})', 'MEMBER', new_id)
         
@@ -615,19 +617,26 @@ def update_member(member_id):
             return jsonify({'success': False, 'error': 'Member not found'}), 404
             
         full_name = data.get('full_name', existing['full_name']).strip()
-        email = data.get('email', existing['email']).strip()
+        email = (data.get('emp_id') if 'emp_id' in data else data.get('email', existing['email']) or '').strip()
         phone = data.get('phone', existing['phone']).strip()
+        designation = (data.get('designation') or '').strip() or None if 'designation' in data else existing.get('designation')
+        railway_zone_division = (data.get('railway_zone_division') or '').strip() or None if 'railway_zone_division' in data else existing.get('railway_zone_division')
         address = data.get('address', existing['address'])
         membership_type = data.get('membership_type', existing['membership_type'])
         max_books_allowed = int(data.get('max_books_allowed', existing['max_books_allowed']))
         status = data.get('status', existing['status'])
+
+        if not full_name or not email or not phone:
+            return jsonify({'success': False, 'error': 'Name, Emp ID, and phone are required fields.'}), 400
+        if query_db("SELECT id FROM members WHERE email = %s AND id != %s", (email, member_id), one=True):
+            return jsonify({'success': False, 'error': f'Member with Emp ID {email} already exists.'}), 400
         
         execute_db("""
             UPDATE members SET 
-                full_name = %s, email = %s, phone = %s, address = %s,
-                membership_type = %s, max_books_allowed = %s, status = %s
+                full_name = %s, email = %s, phone = %s, designation = %s, railway_zone_division = %s,
+                address = %s, membership_type = %s, max_books_allowed = %s, status = %s
             WHERE id = %s
-        """, (full_name, email, phone, address, membership_type, max_books_allowed, status, member_id))
+        """, (full_name, email, phone, designation, railway_zone_division, address, membership_type, max_books_allowed, status, member_id))
         
         log_activity('MEMBER_UPDATED', f'Updated profile for {full_name} ({existing["member_code"]})', 'MEMBER', member_id)
         return jsonify({'success': True, 'message': 'Member updated successfully!'})
@@ -1011,12 +1020,13 @@ def export_report(report_type):
                 
         elif report_type == 'members':
             rows = query_db("""
-                SELECT member_code, full_name, email, phone, membership_type, max_books_allowed, status, joined_date, expiry_date
+                SELECT member_code, full_name, email, phone, designation, railway_zone_division,
+                       membership_type, max_books_allowed, status, joined_date, expiry_date
                 FROM members ORDER BY member_code ASC
             """)
-            writer.writerow(['Member Code', 'Full Name', 'Email', 'Phone', 'Type', 'Max Allowed', 'Status', 'Joined Date', 'Expiry Date'])
+            writer.writerow(['Member Code', 'Full Name', 'Emp ID', 'Phone', 'Designation', 'Railway Zone/Division', 'Type', 'Max Allowed', 'Status', 'Joined Date', 'Expiry Date'])
             for r in rows:
-                writer.writerow([r['member_code'], r['full_name'], r['email'], r['phone'], r['membership_type'], r['max_books_allowed'], r['status'], r['joined_date'], r['expiry_date']])
+                writer.writerow([r['member_code'], r['full_name'], r['email'], r['phone'], r.get('designation'), r.get('railway_zone_division'), r['membership_type'], r['max_books_allowed'], r['status'], r['joined_date'], r['expiry_date']])
                 
         elif report_type == 'loans':
             rows = query_db("""

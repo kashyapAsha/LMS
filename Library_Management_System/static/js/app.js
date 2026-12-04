@@ -1005,7 +1005,8 @@ class LibraryApp {
                 <td><code>${m.member_code}</code></td>
                 <td>
                     <strong>${this.escapeHtml(m.full_name)}</strong>
-                    <div style="font-size:0.75rem;color:var(--text-muted);">${this.escapeHtml(m.email)} | ${this.escapeHtml(m.phone)}</div>
+                    <div style="font-size:0.75rem;color:var(--text-muted);">Emp ID: ${this.escapeHtml(m.email)} | ${this.escapeHtml(m.phone)}</div>
+                    ${(m.designation || m.railway_zone_division) ? `<div style="font-size:0.73rem;color:var(--text-secondary);">${this.escapeHtml([m.designation, m.railway_zone_division].filter(Boolean).join(' • '))}</div>` : ''}
                 </td>
                 <td><span class="badge-status active">${m.membership_type}</span></td>
                 <td>
@@ -1034,6 +1035,7 @@ class LibraryApp {
     openMemberModal(memberId = null) {
         const modal = document.getElementById('modal-member');
         const titleEl = document.getElementById('modal-member-title');
+        const submitBtn = document.getElementById('btn-submit-member');
         const form = document.getElementById('form-member');
         if (!modal || !form) return;
 
@@ -1044,10 +1046,13 @@ class LibraryApp {
             const member = this.state.members.find(m => m.id === memberId);
             if (member) {
                 titleEl.textContent = 'Edit Member Profile';
+                if (submitBtn) submitBtn.textContent = 'Save Changes';
                 document.getElementById('member-id').value = member.id;
                 document.getElementById('member-name-input').value = member.full_name;
                 document.getElementById('member-email-input').value = member.email;
                 document.getElementById('member-phone-input').value = member.phone;
+                document.getElementById('member-designation-input').value = member.designation || '';
+                document.getElementById('member-zone-input').value = member.railway_zone_division || '';
                 document.getElementById('member-address-input').value = member.address || '';
                 document.getElementById('member-type-input').value = member.membership_type;
                 document.getElementById('member-max-input').value = member.max_books_allowed;
@@ -1055,6 +1060,7 @@ class LibraryApp {
             }
         } else {
             titleEl.textContent = 'Register New Library Member';
+            if (submitBtn) submitBtn.textContent = 'Register Member';
             document.getElementById('member-type-input').value = 'Student';
             document.getElementById('member-max-input').value = '5';
             document.getElementById('member-status-input').value = 'Active';
@@ -1075,8 +1081,11 @@ class LibraryApp {
 
         const payload = {
             full_name: document.getElementById('member-name-input').value.trim(),
+            emp_id: document.getElementById('member-email-input').value.trim(),
             email: document.getElementById('member-email-input').value.trim(),
             phone: document.getElementById('member-phone-input').value.trim(),
+            designation: document.getElementById('member-designation-input').value.trim() || null,
+            railway_zone_division: document.getElementById('member-zone-input').value.trim() || null,
             address: document.getElementById('member-address-input').value.trim() || null,
             membership_type: document.getElementById('member-type-input').value,
             max_books_allowed: parseInt(document.getElementById('member-max-input').value, 10),
