@@ -1,19 +1,32 @@
 import os
 import csv
+import gzip
 import io
 import datetime
 from datetime import date, timedelta
-from flask import Flask, render_template, request, jsonify, Response, send_from_directory
+from flask import Flask, render_template, request, jsonify, Response, redirect, g
 from flask_cors import CORS
 from config import Config
 from database import (
-    get_db_connection, query_db, execute_db, insert_db, 
-    log_activity, sync_overdue_loans_and_fines
+    get_db_connection, pooled_connection, query_db, execute_db, insert_db,
+    log_activity, sync_overdue_loans_and_fines, ensure_rbac_schema
 )
+from auth_guard import load_authenticated_user, require_permission
+from admin_routes import admin_bp
 
 app = Flask(__name__, template_folder='templates', static_folder='static')
 app.config.from_object(Config)
-CORS(app)
+app.config['SESSION_COOKIE_HTTPONLY'] = True
+app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(hours=8)
+app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 0
+CORS(app, supports_credentials=True)
+
+# Initialize/migrate RBAC tables & default hierarchy accounts
+ensure_rbac_schema()
+
+# Register auth, user hierarchy, settings, and activity endpoints
+app.register_blueprint(admin_bp)
 
 # Helper to serialize date/datetime in dicts
 def serialize_row(row):
@@ -30,85 +43,156 @@ def serialize_row(row):
 def serialize_rows(rows):
     return [serialize_row(r) for r in rows] if rows else []
 
-# Request hook to sync overdues on access
+PUBLIC_API_PATHS = {
+    '/api/auth/login',
+    '/api/auth/logout',
+    '/api/auth/public-config',
+}
+
+OVERDUE_SYNC_PREFIXES = ('/api/dashboard', '/api/loans', '/api/fines', '/api/sidebar-counts', '/api/export')
+
+# Request hook: authenticate API calls & sync overdues (throttled & scoped)
 @app.before_request
 def before_request():
     if request.path.startswith('/api/'):
-        # Periodically keep overdue status and fine ledger in sync
-        sync_overdue_loans_and_fines()
+        if request.path in PUBLIC_API_PATHS:
+            return None
+        _, _, _, err = load_authenticated_user()
+        if err:
+            return err
+        if request.path.startswith(OVERDUE_SYNC_PREFIXES):
+            sync_overdue_loans_and_fines()
+
+
+@app.after_request
+def optimize_response(response):
+    """Apply smart static caching for versioned assets and gzip compression for text payloads."""
+    if request.path.startswith('/static/'):
+        if request.args.get('v'):
+            response.headers['Cache-Control'] = 'public, max-age=86400'
+        else:
+            response.headers['Cache-Control'] = 'no-cache'
+
+    mimetype = (response.mimetype or '').lower()
+    is_compressible = (
+        mimetype.startswith('text/')
+        or mimetype in ('application/json', 'application/javascript', 'application/xml')
+    )
+    if (
+        response.status_code < 200
+        or response.status_code >= 300
+        or not is_compressible
+        or 'Content-Encoding' in response.headers
+        or 'gzip' not in request.headers.get('Accept-Encoding', '').lower()
+    ):
+        return response
+
+    if response.direct_passthrough:
+        if request.path.startswith('/static/'):
+            response.direct_passthrough = False
+        else:
+            return response
+
+    raw = response.get_data()
+    if len(raw) < 512:
+        return response
+
+    compressed = gzip.compress(raw, compresslevel=6)
+    if len(compressed) < len(raw):
+        response.set_data(compressed)
+        response.headers['Content-Encoding'] = 'gzip'
+        response.headers['Content-Length'] = str(len(compressed))
+        response.headers.add('Vary', 'Accept-Encoding')
+    return response
 
 # -------------------------------------------------------------
-# Web Page Route (SPA)
+# Web Page Routes (Landing Page & SPA)
 # -------------------------------------------------------------
 @app.route('/')
-def index():
+@app.route('/login')
+def landing():
+    return render_template('login.html')
+
+@app.route('/dashboard')
+@app.route('/app')
+def dashboard():
+    _, _, _, err = load_authenticated_user()
+    if err:
+        return redirect('/login')
     return render_template('index.html')
 
 # -------------------------------------------------------------
 # 1. Dashboard & Analytics APIs
 # -------------------------------------------------------------
 @app.route('/api/dashboard/stats', methods=['GET'])
+@require_permission('dashboard.view')
 def get_dashboard_stats():
     try:
-        # Books metrics
-        book_stats = query_db("""
-            SELECT 
-                COUNT(*) AS total_unique_books,
-                COALESCE(SUM(total_copies), 0) AS total_copies,
-                COALESCE(SUM(available_copies), 0) AS available_copies,
-                (COALESCE(SUM(total_copies), 0) - COALESCE(SUM(available_copies), 0)) AS issued_copies
-            FROM books
-        """, one=True)
-        
-        # Members metrics
-        member_stats = query_db("""
-            SELECT 
-                COUNT(*) AS total_members,
-                SUM(CASE WHEN status = 'Active' THEN 1 ELSE 0 END) AS active_members
-            FROM members
-        """, one=True)
-        
-        # Loans metrics
-        loan_stats = query_db("""
-            SELECT 
-                COUNT(*) AS total_loans,
-                SUM(CASE WHEN status IN ('ISSUED', 'OVERDUE') THEN 1 ELSE 0 END) AS active_loans,
-                SUM(CASE WHEN status = 'OVERDUE' THEN 1 ELSE 0 END) AS overdue_loans,
-                SUM(CASE WHEN status = 'RETURNED' THEN 1 ELSE 0 END) AS returned_loans
-            FROM loans
-        """, one=True)
-        
-        # Fines metrics
-        fine_stats = query_db("""
-            SELECT 
-                COALESCE(SUM(CASE WHEN status = 'UNPAID' THEN amount ELSE 0 END), 0) AS total_unpaid_fines,
-                COALESCE(SUM(CASE WHEN status = 'PAID' THEN paid_amount ELSE 0 END), 0) AS total_collected_fines
-            FROM fines
-        """, one=True)
-        
-        # Recent activities
-        activities = query_db("""
-            SELECT id, action_type, description, entity_type, entity_id, created_at 
-            FROM activity_logs 
-            ORDER BY created_at DESC 
-            LIMIT 10
-        """)
-        
-        # Overdue alerts
-        overdue_list = query_db("""
-            SELECT l.id, l.loan_code, l.due_date, l.status,
-                   b.title AS book_title, b.cover_color,
-                   m.full_name AS member_name, m.email AS member_email, m.phone AS member_phone,
-                   DATEDIFF(CURDATE(), l.due_date) AS days_overdue,
-                   COALESCE(f.amount, DATEDIFF(CURDATE(), l.due_date) * 1.0) AS fine_amount
-            FROM loans l
-            JOIN books b ON l.book_id = b.id
-            JOIN members m ON l.member_id = m.id
-            LEFT JOIN fines f ON f.loan_id = l.id
-            WHERE l.status = 'OVERDUE'
-            ORDER BY l.due_date ASC
-            LIMIT 5
-        """)
+        fine_per_day = float(getattr(g, 'app_settings', {}).get('fine_per_day', Config.FINE_PER_DAY))
+        with pooled_connection() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute("""
+                    SELECT 
+                        COUNT(*) AS total_unique_books,
+                        COALESCE(SUM(total_copies), 0) AS total_copies,
+                        COALESCE(SUM(available_copies), 0) AS available_copies,
+                        (COALESCE(SUM(total_copies), 0) - COALESCE(SUM(available_copies), 0)) AS issued_copies
+                    FROM books
+                """)
+                book_stats = cursor.fetchone()
+
+                cursor.execute("""
+                    SELECT 
+                        COUNT(*) AS total_members,
+                        SUM(CASE WHEN status = 'Active' THEN 1 ELSE 0 END) AS active_members
+                    FROM members
+                """)
+                member_stats = cursor.fetchone()
+
+                cursor.execute("""
+                    SELECT 
+                        COUNT(*) AS total_loans,
+                        SUM(CASE WHEN status IN ('ISSUED', 'OVERDUE') THEN 1 ELSE 0 END) AS active_loans,
+                        SUM(CASE WHEN status = 'OVERDUE' THEN 1 ELSE 0 END) AS overdue_loans,
+                        SUM(CASE WHEN status = 'RETURNED' THEN 1 ELSE 0 END) AS returned_loans
+                    FROM loans
+                """)
+                loan_stats = cursor.fetchone()
+
+                cursor.execute("""
+                    SELECT 
+                        COALESCE(SUM(CASE WHEN status = 'UNPAID' THEN amount ELSE 0 END), 0) AS total_unpaid_fines,
+                        COALESCE(SUM(CASE WHEN status = 'PAID' THEN paid_amount ELSE 0 END), 0) AS total_collected_fines
+                    FROM fines
+                """)
+                fine_stats = cursor.fetchone()
+
+                activities = []
+                if g.effective_permissions.get('activity.view', False):
+                    cursor.execute("""
+                        SELECT id, action_type, description, entity_type, entity_id,
+                               actor_username, actor_role, created_at 
+                        FROM activity_logs 
+                        ORDER BY created_at DESC 
+                        LIMIT 10
+                    """)
+                    activities = cursor.fetchall()
+
+                cursor.execute("""
+                    SELECT l.id, l.loan_code, l.due_date, l.status,
+                           b.title AS book_title, b.cover_color,
+                           m.full_name AS member_name, m.email AS member_email, m.phone AS member_phone,
+                           DATEDIFF(CURDATE(), l.due_date) AS days_overdue,
+                           COALESCE(f.amount, DATEDIFF(CURDATE(), l.due_date) * %s) AS fine_amount
+                    FROM loans l
+                    JOIN books b ON l.book_id = b.id
+                    JOIN members m ON l.member_id = m.id
+                    LEFT JOIN fines f ON f.loan_id = l.id
+                    WHERE l.status = 'OVERDUE'
+                    ORDER BY l.due_date ASC
+                    LIMIT 5
+                """, (fine_per_day,))
+                overdue_list = cursor.fetchall()
 
         return jsonify({
             'success': True,
@@ -125,33 +209,36 @@ def get_dashboard_stats():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/dashboard/charts', methods=['GET'])
+@require_permission('dashboard.view')
 def get_dashboard_charts():
     try:
-        # Category breakdown with book & loan counts
-        category_data = query_db("""
-            SELECT c.id, c.name, c.color, c.icon,
-                   COUNT(b.id) AS book_count,
-                   COALESCE(SUM(b.total_copies), 0) AS total_copies,
-                   COALESCE(SUM(b.total_copies - b.available_copies), 0) AS borrowed_copies
-            FROM categories c
-            LEFT JOIN books b ON b.category_id = c.id
-            GROUP BY c.id, c.name, c.color, c.icon
-            ORDER BY book_count DESC
-        """)
-        
-        # Monthly circulation trends (last 6 months)
-        trends = query_db("""
-            SELECT 
-                DATE_FORMAT(issue_date, '%%b %%Y') AS month_label,
-                DATE_FORMAT(issue_date, '%%Y-%%m') AS month_key,
-                COUNT(*) AS total_issued,
-                SUM(CASE WHEN return_date IS NOT NULL THEN 1 ELSE 0 END) AS total_returned
-            FROM loans
-            WHERE issue_date >= DATE_SUB(CURDATE(), INTERVAL 6 MONTH)
-            GROUP BY month_key, month_label
-            ORDER BY month_key ASC
-        """)
-        
+        with pooled_connection() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute("""
+                    SELECT c.id, c.name, c.color, c.icon,
+                           COUNT(b.id) AS book_count,
+                           COALESCE(SUM(b.total_copies), 0) AS total_copies,
+                           COALESCE(SUM(b.total_copies - b.available_copies), 0) AS borrowed_copies
+                    FROM categories c
+                    LEFT JOIN books b ON b.category_id = c.id
+                    GROUP BY c.id, c.name, c.color, c.icon
+                    ORDER BY book_count DESC
+                """)
+                category_data = cursor.fetchall()
+
+                cursor.execute("""
+                    SELECT 
+                        DATE_FORMAT(issue_date, '%%b %%Y') AS month_label,
+                        DATE_FORMAT(issue_date, '%%Y-%%m') AS month_key,
+                        COUNT(*) AS total_issued,
+                        SUM(CASE WHEN return_date IS NOT NULL THEN 1 ELSE 0 END) AS total_returned
+                    FROM loans
+                    WHERE issue_date >= DATE_SUB(CURDATE(), INTERVAL 6 MONTH)
+                    GROUP BY month_key, month_label
+                    ORDER BY month_key ASC
+                """)
+                trends = cursor.fetchall()
+
         return jsonify({
             'success': True,
             'categories': serialize_rows(category_data),
@@ -164,6 +251,7 @@ def get_dashboard_charts():
 # 2. Books APIs
 # -------------------------------------------------------------
 @app.route('/api/books', methods=['GET'])
+@require_permission('books.view', 'circulation.issue', any_of=True)
 def get_books():
     try:
         search = request.args.get('search', '').strip()
@@ -211,6 +299,7 @@ def get_books():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/books/<int:book_id>', methods=['GET'])
+@require_permission('books.view')
 def get_book_details(book_id):
     try:
         book = query_db("""
@@ -242,6 +331,7 @@ def get_book_details(book_id):
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/books', methods=['POST'])
+@require_permission('books.create')
 def add_book():
     try:
         data = request.json or {}
@@ -278,6 +368,7 @@ def add_book():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/books/<int:book_id>', methods=['PUT'])
+@require_permission('books.edit')
 def update_book(book_id):
     try:
         data = request.json or {}
@@ -325,6 +416,7 @@ def update_book(book_id):
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/books/<int:book_id>', methods=['DELETE'])
+@require_permission('books.delete')
 def delete_book(book_id):
     try:
         existing = query_db("SELECT title FROM books WHERE id = %s", (book_id,), one=True)
@@ -352,6 +444,8 @@ def delete_book(book_id):
 @app.route('/api/categories', methods=['GET', 'POST'])
 def manage_categories():
     if request.method == 'GET':
+        if not (g.current_user['role'] == 'SUPER_ADMIN' or any(g.effective_permissions.get(k) for k in ('books.view', 'books.create', 'books.edit', 'dashboard.view', 'circulation.issue'))):
+            return jsonify({'success': False, 'error': 'Access denied: insufficient permissions.'}), 403
         try:
             cats = query_db("""
                 SELECT c.*, COUNT(b.id) AS book_count, COALESCE(SUM(b.total_copies), 0) AS total_copies
@@ -364,6 +458,8 @@ def manage_categories():
         except Exception as e:
             return jsonify({'success': False, 'error': str(e)}), 500
     else:
+        if not (g.current_user['role'] == 'SUPER_ADMIN' or g.effective_permissions.get('books.create')):
+            return jsonify({'success': False, 'error': 'Access denied: books.create permission required.'}), 403
         try:
             data = request.json or {}
             name = data.get('name', '').strip()
@@ -388,6 +484,7 @@ def manage_categories():
 # 3. Members APIs
 # -------------------------------------------------------------
 @app.route('/api/members', methods=['GET'])
+@require_permission('members.view', 'circulation.issue', any_of=True)
 def get_members():
     try:
         search = request.args.get('search', '').strip()
@@ -426,6 +523,7 @@ def get_members():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/members/<int:member_id>', methods=['GET'])
+@require_permission('members.view')
 def get_member_profile(member_id):
     try:
         member = query_db("SELECT * FROM members WHERE id = %s", (member_id,), one=True)
@@ -461,6 +559,7 @@ def get_member_profile(member_id):
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/members', methods=['POST'])
+@require_permission('members.create')
 def register_member():
     try:
         data = request.json or {}
@@ -507,6 +606,7 @@ def register_member():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/members/<int:member_id>', methods=['PUT'])
+@require_permission('members.edit')
 def update_member(member_id):
     try:
         data = request.json or {}
@@ -535,6 +635,7 @@ def update_member(member_id):
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/members/<int:member_id>', methods=['DELETE'])
+@require_permission('members.delete')
 def delete_member(member_id):
     try:
         existing = query_db("SELECT full_name, member_code FROM members WHERE id = %s", (member_id,), one=True)
@@ -573,6 +674,7 @@ def delete_member(member_id):
 # 4. Loans (Circulation) APIs
 # -------------------------------------------------------------
 @app.route('/api/loans', methods=['GET'])
+@require_permission('circulation.view')
 def get_loans():
     try:
         status_filter = request.args.get('status', 'ALL').upper()
@@ -610,12 +712,14 @@ def get_loans():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/loans/issue', methods=['POST'])
+@require_permission('circulation.issue')
 def issue_book():
     try:
         data = request.json or {}
         book_id = int(data.get('book_id', 0))
         member_id = int(data.get('member_id', 0))
-        loan_days = int(data.get('loan_days', Config.DEFAULT_LOAN_DAYS))
+        default_days = int(getattr(g, 'app_settings', {}).get('default_loan_days', Config.DEFAULT_LOAN_DAYS))
+        loan_days = int(data.get('loan_days', default_days))
         notes = data.get('notes', '').strip() or None
         
         if not book_id or not member_id:
@@ -680,6 +784,7 @@ def issue_book():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/loans/<int:loan_id>/return', methods=['POST'])
+@require_permission('circulation.return')
 def return_book(loan_id):
     try:
         data = request.json or {}
@@ -702,8 +807,9 @@ def return_book(loan_id):
         due_date = loan['due_date']
         
         # Overdue calculation
+        fine_per_day = float(getattr(g, 'app_settings', {}).get('fine_per_day', Config.FINE_PER_DAY))
         days_late = max(0, (today - due_date).days)
-        fine_amount = days_late * Config.FINE_PER_DAY
+        fine_amount = days_late * fine_per_day
         
         # Mark loan returned
         execute_db("""
@@ -727,9 +833,9 @@ def return_book(loan_id):
                 insert_db("""
                     INSERT INTO fines (loan_id, member_id, amount, fine_rate_per_day, days_overdue, status, notes)
                     VALUES (%s, %s, %s, %s, %s, 'UNPAID', %s)
-                """, (loan_id, loan['member_id'], fine_amount, Config.FINE_PER_DAY, days_late, f"{days_late} days overdue at return"))
+                """, (loan_id, loan['member_id'], fine_amount, fine_per_day, days_late, f"{days_late} days overdue at return"))
                 
-            fine_message = f" (Overdue by {days_late} days. Fine of ${fine_amount:.2f} recorded)"
+            fine_message = f" (Overdue by {days_late} days. Fine of ₹{fine_amount:.2f} recorded)"
             
         log_activity('BOOK_RETURNED', f'Returned "{loan["book_title"]}" by {loan["member_name"]}{fine_message}', 'LOAN', loan_id)
         
@@ -743,6 +849,7 @@ def return_book(loan_id):
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/loans/<int:loan_id>/renew', methods=['POST'])
+@require_permission('circulation.renew')
 def renew_loan(loan_id):
     try:
         loan = query_db("""
@@ -757,11 +864,13 @@ def renew_loan(loan_id):
             return jsonify({'success': False, 'error': 'Loan record not found'}), 404
         if loan['status'] == 'RETURNED':
             return jsonify({'success': False, 'error': 'Cannot renew a returned loan.'}), 400
-        if loan['renew_count'] >= Config.MAX_RENEWALS:
-            return jsonify({'success': False, 'error': f'Maximum renewals ({Config.MAX_RENEWALS}) reached for this loan.'}), 400
+        max_renewals = int(getattr(g, 'app_settings', {}).get('max_renewals', Config.MAX_RENEWALS))
+        default_loan_days = int(getattr(g, 'app_settings', {}).get('default_loan_days', Config.DEFAULT_LOAN_DAYS))
+        if loan['renew_count'] >= max_renewals:
+            return jsonify({'success': False, 'error': f'Maximum renewals ({max_renewals}) reached for this loan.'}), 400
             
         # Extend due date by standard duration
-        new_due_date = loan['due_date'] + timedelta(days=Config.DEFAULT_LOAN_DAYS)
+        new_due_date = loan['due_date'] + timedelta(days=default_loan_days)
         new_status = 'ISSUED' if new_due_date >= date.today() else 'OVERDUE'
         
         execute_db("""
@@ -785,6 +894,7 @@ def renew_loan(loan_id):
 # 5. Fines APIs
 # -------------------------------------------------------------
 @app.route('/api/fines', methods=['GET'])
+@require_permission('fines.view')
 def get_fines():
     try:
         status = request.args.get('status', 'ALL').upper()
@@ -818,6 +928,7 @@ def get_fines():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/fines/<int:fine_id>/pay', methods=['POST'])
+@require_permission('fines.pay')
 def pay_fine(fine_id):
     try:
         data = request.json or {}
@@ -844,13 +955,14 @@ def pay_fine(fine_id):
             WHERE id = %s
         """, (today, payment_notes, fine_id))
         
-        log_activity('FINE_PAID', f'Settled fine of ${fine["amount"]:.2f} for {fine["member_name"]} ("{fine["book_title"]}")', 'FINE', fine_id)
+        log_activity('FINE_PAID', f'Settled fine of ₹{fine["amount"]:.2f} for {fine["member_name"]} ("{fine["book_title"]}")', 'FINE', fine_id)
         
-        return jsonify({'success': True, 'message': f'Fine of ${fine["amount"]:.2f} paid successfully!'})
+        return jsonify({'success': True, 'message': f'Fine of ₹{fine["amount"]:.2f} paid successfully!'})
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/fines/<int:fine_id>/waive', methods=['POST'])
+@require_permission('fines.waive')
 def waive_fine(fine_id):
     try:
         data = request.json or {}
@@ -870,7 +982,7 @@ def waive_fine(fine_id):
             UPDATE fines SET status = 'WAIVED', notes = %s WHERE id = %s
         """, (f"Waived: {reason}", fine_id))
         
-        log_activity('FINE_WAIVED', f'Waived fine of ${fine["amount"]:.2f} for {fine["member_name"]}', 'FINE', fine_id)
+        log_activity('FINE_WAIVED', f'Waived fine of ₹{fine["amount"]:.2f} for {fine["member_name"]}', 'FINE', fine_id)
         return jsonify({'success': True, 'message': 'Fine has been waived.'})
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
@@ -879,6 +991,7 @@ def waive_fine(fine_id):
 # 6. Export APIs (CSV Generation)
 # -------------------------------------------------------------
 @app.route('/api/export/<string:report_type>', methods=['GET'])
+@require_permission('reports.export')
 def export_report(report_type):
     try:
         output = io.StringIO()
@@ -928,7 +1041,7 @@ def export_report(report_type):
                 JOIN books b ON l.book_id = b.id
                 ORDER BY f.id DESC
             """)
-            writer.writerow(['Fine ID', 'Loan Code', 'Member', 'Book', 'Amount ($)', 'Days Overdue', 'Status', 'Paid ($)', 'Payment Date', 'Notes'])
+            writer.writerow(['Fine ID', 'Loan Code', 'Member', 'Book', 'Amount (₹)', 'Days Overdue', 'Status', 'Paid (₹)', 'Payment Date', 'Notes'])
             for r in rows:
                 writer.writerow([r['id'], r['loan_code'], r['member'], r['book'], r['amount'], r['days_overdue'], r['status'], r['paid_amount'], r['payment_date'], r['notes']])
         else:

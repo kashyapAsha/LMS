@@ -13,6 +13,12 @@ class LibraryApp {
             categories: [],
             loans: [],
             fines: [],
+            users: [],
+            currentUser: null,
+            effectivePermissions: {},
+            permissionsCatalog: [],
+            appSettings: {},
+            lastChartsData: null,
             selectedCategory: '',
             loanStatusFilter: 'ALL',
             fineStatusFilter: 'ALL'
@@ -22,27 +28,206 @@ class LibraryApp {
     }
 
     async init() {
-        console.log("Initializing Athena LMS...");
+        console.log("Initializing IRIEEN LMS...");
+
         this.applyTheme(this.state.theme);
         this.initEventListeners();
         this.startClock();
 
-        // Load initial data
-        await this.loadCategories();
-        await this.loadDashboardData();
-
-        // Check URL hash for tab routing
-        const hash = window.location.hash.replace('#', '');
-        if (hash) {
-            this.switchTab(hash);
+        // Authenticate & fetch authoritative user, role, permissions & settings from server
+        try {
+            const meRes = await API.getMe();
+            if (!meRes.success || !meRes.user) {
+                window.location.href = '/login';
+                return;
+            }
+            this.state.currentUser = meRes.user;
+            this.state.effectivePermissions = meRes.user.effective_permissions || {};
+            this.state.permissionsCatalog = meRes.permissions_catalog || [];
+            this.state.appSettings = meRes.settings || {};
+            sessionStorage.setItem('irieen_user', JSON.stringify(meRes.user));
+        } catch (e) {
+            console.warn("Session verification failed, redirecting to login...", e);
+            sessionStorage.removeItem('irieen_user');
+            window.location.href = '/login';
+            return;
         }
 
-        // Auto refresh dashboard every 45 seconds
+        this.renderUserSessionBadge();
+        this.applyRoleAndPermissions();
+
+        const hash = window.location.hash.replace('#', '');
+        const initialTab = (hash && this.canAccessTab(hash)) ? hash : this.getFirstPermittedTab();
+
+        const initTasks = [];
+        if (this.hasAnyPermission(['books.view', 'books.create', 'books.edit', 'dashboard.view', 'circulation.issue'])) {
+            initTasks.push(this.loadCategories());
+        }
+        if (initialTab !== 'dashboard') {
+            initTasks.push(this.loadSidebarCounts());
+        }
+        if (initialTab) {
+            initTasks.push(Promise.resolve(this.switchTab(initialTab)));
+        }
+        await Promise.all(initTasks);
+
+        // Auto refresh dashboard every 45 seconds when permitted & tab is visible
         setInterval(() => {
-            if (this.state.currentTab === 'dashboard') {
+            if (!document.hidden && this.state.currentTab === 'dashboard' && this.hasPermission('dashboard.view')) {
                 this.loadDashboardData(true);
             }
         }, 45000);
+    }
+
+    // =========================================================
+    // RBAC & PERMISSION HELPERS
+    // =========================================================
+    isSuperAdmin() {
+        return this.state.currentUser?.role === 'SUPER_ADMIN';
+    }
+
+    isLibrarian() {
+        return this.state.currentUser?.role === 'LIBRARIAN';
+    }
+
+    hasPermission(key) {
+        if (this.isSuperAdmin()) return true;
+        return Boolean(this.state.effectivePermissions?.[key]);
+    }
+
+    hasAnyPermission(keys) {
+        if (this.isSuperAdmin()) return true;
+        return keys.some(k => this.hasPermission(k));
+    }
+
+    canAccessTab(tabName) {
+        const tabPermMap = {
+            dashboard: () => this.hasPermission('dashboard.view'),
+            books: () => this.hasPermission('books.view'),
+            members: () => this.hasPermission('members.view'),
+            circulation: () => this.hasPermission('circulation.view'),
+            fines: () => this.hasPermission('fines.view'),
+            reports: () => this.hasPermission('reports.view'),
+            activity: () => this.hasPermission('activity.view'),
+            users: () => this.isSuperAdmin() || (this.isLibrarian() && this.hasAnyPermission(['users.view_staff', 'users.create_staff', 'users.manage_staff', 'users.create_librarian'])),
+            settings: () => this.isSuperAdmin(),
+        };
+        return tabPermMap[tabName] ? tabPermMap[tabName]() : false;
+    }
+
+    getFirstPermittedTab() {
+        const order = ['dashboard', 'books', 'circulation', 'members', 'fines', 'reports', 'activity', 'users', 'settings'];
+        return order.find(t => this.canAccessTab(t)) || null;
+    }
+
+    renderUserSessionBadge() {
+        const u = this.state.currentUser;
+        if (!u) return;
+        const avatarEl = document.getElementById('sidebar-user-avatar');
+        const nameEl = document.getElementById('sidebar-user-name');
+        const roleEl = document.getElementById('sidebar-user-role');
+        if (avatarEl) {
+            const initials = (u.full_name || u.username || 'U').split(' ').map(s => s[0]).join('').slice(0, 2).toUpperCase();
+            avatarEl.textContent = initials;
+        }
+        if (nameEl) nameEl.textContent = u.full_name || u.username;
+        if (roleEl) roleEl.textContent = u.role_label || u.role;
+    }
+
+    applyRoleAndPermissions() {
+        // 1. Sidebar tab visibility
+        const tabs = ['dashboard', 'books', 'members', 'circulation', 'fines', 'reports', 'activity', 'users', 'settings'];
+        tabs.forEach(t => {
+            const navEl = document.getElementById(`nav-${t}`);
+            if (navEl) {
+                navEl.style.display = this.canAccessTab(t) ? '' : 'none';
+            }
+        });
+
+        const adminGroup = document.getElementById('nav-admin-group');
+        if (adminGroup) {
+            adminGroup.style.display = (this.canAccessTab('users') || this.canAccessTab('settings')) ? '' : 'none';
+        }
+
+        // 2. Action & widget level gating via [data-perm] and [data-super-admin]
+        document.querySelectorAll('[data-perm]').forEach(el => {
+            const permKey = el.getAttribute('data-perm');
+            el.style.display = this.hasPermission(permKey) ? '' : 'none';
+        });
+        document.querySelectorAll('[data-super-admin]').forEach(el => {
+            el.style.display = this.isSuperAdmin() ? '' : 'none';
+        });
+
+        // 3. Global search bar requires books.view
+        const searchBar = document.querySelector('.global-search-bar');
+        if (searchBar) {
+            searchBar.style.display = this.hasPermission('books.view') ? '' : 'none';
+        }
+
+        // 4. Users tab role-specific controls
+        const navUsersLabel = document.querySelector('#nav-users .nav-label');
+        const createUserBtn = document.getElementById('btn-create-user');
+        const createUserLabel = document.getElementById('btn-create-user-label');
+        const usersCaption = document.getElementById('users-hierarchy-caption');
+        const roleFilter = document.getElementById('users-role-filter');
+
+        if (this.isSuperAdmin()) {
+            if (navUsersLabel) navUsersLabel.textContent = 'Librarians & Users';
+            if (createUserBtn) createUserBtn.style.display = '';
+            if (createUserLabel) createUserLabel.textContent = 'Add Librarian / User';
+            if (usersCaption) usersCaption.textContent = 'Super Admin control: add, edit, suspend, reset passwords, or delete Librarians & Staff accounts.';
+            if (roleFilter) {
+                roleFilter.innerHTML = `
+                    <option value="">All Roles</option>
+                    <option value="SUPER_ADMIN">Super Admin</option>
+                    <option value="LIBRARIAN">Librarian</option>
+                    <option value="STAFF">Staff / User</option>
+                `;
+            }
+        } else if (this.isLibrarian()) {
+            if (navUsersLabel) navUsersLabel.textContent = 'My Staff Accounts';
+            const canCreate = (this.state.appSettings?.allow_librarian_create_staff !== false && this.hasPermission('users.create_staff')) ||
+                (this.state.appSettings?.allow_librarian_create_librarian && this.hasPermission('users.create_librarian'));
+            if (createUserBtn) createUserBtn.style.display = canCreate ? '' : 'none';
+            if (createUserLabel) createUserLabel.textContent = 'Create Staff Account';
+            if (usersCaption) usersCaption.textContent = 'Viewing and managing accounts created under your Librarian account within Super Admin policy limits.';
+            if (roleFilter) {
+                const canLib = this.state.appSettings?.allow_librarian_create_librarian && this.hasPermission('users.create_librarian');
+                roleFilter.innerHTML = `
+                    <option value="">All My Created Users</option>
+                    ${canLib ? '<option value="LIBRARIAN">Librarian</option>' : ''}
+                    <option value="STAFF">Staff / User</option>
+                `;
+            }
+        }
+    }
+
+    async loadSidebarCounts() {
+        try {
+            const res = await API.getSidebarCounts();
+            if (res.success && res.counts) {
+                const c = res.counts;
+                if (c.books !== undefined) document.getElementById('badge-total-books').textContent = c.books;
+                if (c.members !== undefined) document.getElementById('badge-total-members').textContent = c.members;
+                if (c.active_loans !== undefined) document.getElementById('badge-active-loans').textContent = c.active_loans;
+                if (c.unpaid_fines !== undefined) document.getElementById('badge-overdue-fines').textContent = `₹${Number(c.unpaid_fines || 0).toFixed(0)}`;
+            }
+        } catch (e) {
+            // Non-blocking
+        }
+    }
+
+    // =========================================================
+    // AUTHENTICATION & LOGOUT
+    // =========================================================
+    async logout() {
+        try {
+            await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+        } catch (e) {
+            // Ignore network errors during logout
+        }
+        sessionStorage.removeItem('irieen_user');
+        window.location.href = '/login';
     }
 
     // =========================================================
@@ -52,8 +237,8 @@ class LibraryApp {
         this.state.theme = theme;
         document.documentElement.setAttribute('data-theme', theme);
         localStorage.setItem('athena_theme', theme);
-        if (this.state.currentTab === 'dashboard') {
-            this.refreshCharts();
+        if (this.state.currentTab === 'dashboard' && this.state.lastChartsData) {
+            this.drawCharts(this.state.lastChartsData);
         }
     }
 
@@ -168,6 +353,11 @@ class LibraryApp {
             });
         });
 
+        // Users & Access Control Filters
+        document.getElementById('users-search-input')?.addEventListener('input', () => this.debounceSearch(() => this.filterUsers()));
+        document.getElementById('users-role-filter')?.addEventListener('change', () => this.filterUsers());
+        document.getElementById('users-status-filter')?.addEventListener('change', () => this.filterUsers());
+
         // Duration select in Issue modal
         document.getElementById('issue-days-input')?.addEventListener('change', () => this.updateIssueDueDatePreview());
 
@@ -252,6 +442,16 @@ class LibraryApp {
     // TAB ROUTING & SWITCHING
     // =========================================================
     switchTab(tabName, filterOverride = null) {
+        if (!this.canAccessTab(tabName)) {
+            this.showToast('Access denied: you do not have permission to open that module.', 'warning');
+            const fallback = this.getFirstPermittedTab();
+            if (fallback && fallback !== tabName) {
+                tabName = fallback;
+            } else {
+                return;
+            }
+        }
+
         this.state.currentTab = tabName;
         window.location.hash = tabName;
 
@@ -281,7 +481,9 @@ class LibraryApp {
             'circulation': { title: 'Issue & Return Desk', sub: 'Track active loans, return check-ins and due dates' },
             'fines': { title: 'Fines & Dues Ledger', sub: 'Monitor overdue penalties, payments and fee waivers' },
             'reports': { title: 'Reports & Exports', sub: 'Instant CSV data downloads and library spreadsheets' },
-            'activity': { title: 'Audit Trail Logs', sub: 'Full history of library transactions and administrative actions' }
+            'activity': { title: 'Audit Trail Logs', sub: 'Full history of library transactions and administrative actions' },
+            'users': { title: 'User & Access Control', sub: 'Hierarchical account registration, permission matrix, and access governance' },
+            'settings': { title: 'System Settings & Security', sub: 'Super Admin application rules, delegation policies, and security controls' }
         };
 
         const t = titles[tabName] || { title: 'Library Management', sub: '' };
@@ -307,6 +509,10 @@ class LibraryApp {
             this.loadFines();
         } else if (tabName === 'activity') {
             this.loadAuditLogs();
+        } else if (tabName === 'users') {
+            this.loadUsers();
+        } else if (tabName === 'settings') {
+            this.loadAdminSettings();
         }
 
         // Re-render Feather icons
@@ -317,9 +523,16 @@ class LibraryApp {
     // 1. DASHBOARD CONTROLLER
     // =========================================================
     async loadDashboardData(silent = false) {
+        if (!this.hasPermission('dashboard.view')) {
+            await this.loadSidebarCounts();
+            return;
+        }
         try {
-            const res = await API.getDashboardStats();
-            if (!res.success) return;
+            const [res] = await Promise.all([
+                API.getDashboardStats(),
+                this.refreshCharts()
+            ]);
+            if (!res || !res.success) return;
 
             const { books, members, loans, fines, recent_activities, critical_overdue } = res.data;
 
@@ -331,7 +544,7 @@ class LibraryApp {
             document.getElementById('stat-returned-loans').textContent = loans.returned_loans || 0;
 
             document.getElementById('stat-overdue-loans').textContent = loans.overdue_loans || 0;
-            document.getElementById('stat-unpaid-fines').textContent = `$${(fines.total_unpaid_fines || 0).toFixed(2)}`;
+            document.getElementById('stat-unpaid-fines').textContent = `₹${(fines.total_unpaid_fines || 0).toFixed(2)}`;
 
             document.getElementById('stat-total-members').textContent = members.total_members || 0;
             document.getElementById('stat-active-members').textContent = members.active_members || 0;
@@ -340,7 +553,7 @@ class LibraryApp {
             document.getElementById('badge-total-books').textContent = books.total_unique_books || 0;
             document.getElementById('badge-total-members').textContent = members.total_members || 0;
             document.getElementById('badge-active-loans').textContent = loans.active_loans || 0;
-            document.getElementById('badge-overdue-fines').textContent = `$${(fines.total_unpaid_fines || 0).toFixed(0)}`;
+            document.getElementById('badge-overdue-fines').textContent = `₹${(fines.total_unpaid_fines || 0).toFixed(0)}`;
 
             // Render Overdue alert table
             const overdueTbody = document.getElementById('dashboard-overdue-tbody');
@@ -363,10 +576,12 @@ class LibraryApp {
                                 <small class="text-muted">${this.escapeHtml(item.member_phone)}</small>
                             </td>
                             <td>${item.due_date}</td>
-                            <td><span class="badge-status overdue">${item.days_overdue}d Overdue</span></td>
-                            <td><strong class="text-danger">$${Number(item.fine_amount || 0).toFixed(2)}</strong></td>
+                            <td><span class="badge-status overdue">${item.days_overdue} days Overdue</span></td>
+                            <td><strong class="text-danger">₹${Number(item.fine_amount || 0).toFixed(2)}</strong></td>
                             <td>
-                                <button class="btn-sm btn-emerald" onclick="app.openReturnModal(${item.id})">Return</button>
+                                ${this.hasPermission('circulation.return')
+                                    ? `<button class="btn-sm btn-emerald" onclick="app.openReturnModal(${item.id})">Return</button>`
+                                    : `<span class="text-muted" style="font-size:0.75rem;">Overdue</span>`}
                             </td>
                         </tr>
                     `).join('');
@@ -387,9 +602,6 @@ class LibraryApp {
                 `).join('');
             }
 
-            // Load and draw charts
-            await this.refreshCharts();
-
             if (window.feather) feather.replace();
         } catch (error) {
             console.error("Failed to load dashboard data:", error);
@@ -397,12 +609,18 @@ class LibraryApp {
         }
     }
 
+    drawCharts(chartData) {
+        if (!chartData) return;
+        LMSCharts.renderCategoryDonut('categoryDonutChart', 'category-legend-container', chartData.categories || []);
+        LMSCharts.renderCirculationTrend('circulationTrendChart', chartData.monthly_trends || []);
+    }
+
     async refreshCharts() {
         try {
             const chartRes = await API.getDashboardCharts();
             if (chartRes.success) {
-                LMSCharts.renderCategoryDonut('categoryDonutChart', 'category-legend-container', chartRes.categories || []);
-                LMSCharts.renderCirculationTrend('circulationTrendChart', chartRes.monthly_trends || []);
+                this.state.lastChartsData = chartRes;
+                this.drawCharts(chartRes);
             }
         } catch (e) {
             console.warn("Chart refresh notice:", e);
@@ -546,12 +764,14 @@ class LibraryApp {
                                         <i data-feather="info"></i> Details
                                     </button>
                                     <div class="btn-group-actions">
+                                        ${this.hasPermission('books.edit') ? `
                                         <button class="btn-action-icon" title="Edit Book" onclick="app.openBookModal(${b.id})">
                                             <i data-feather="edit-2"></i>
-                                        </button>
+                                        </button>` : ''}
+                                        ${this.hasPermission('books.delete') ? `
                                         <button class="btn-action-icon text-danger" title="Delete Book" onclick="app.deleteBook(${b.id})">
                                             <i data-feather="trash-2"></i>
-                                        </button>
+                                        </button>` : ''}
                                     </div>
                                 </div>
                             </div>
@@ -586,8 +806,8 @@ class LibraryApp {
                         <td>
                             <div class="btn-group-actions">
                                 <button class="btn-action-icon" title="View Details" onclick="app.viewBookDetails(${b.id})"><i data-feather="eye"></i></button>
-                                <button class="btn-action-icon" title="Edit" onclick="app.openBookModal(${b.id})"><i data-feather="edit-2"></i></button>
-                                <button class="btn-action-icon text-danger" title="Delete" onclick="app.deleteBook(${b.id})"><i data-feather="trash-2"></i></button>
+                                ${this.hasPermission('books.edit') ? `<button class="btn-action-icon" title="Edit" onclick="app.openBookModal(${b.id})"><i data-feather="edit-2"></i></button>` : ''}
+                                ${this.hasPermission('books.delete') ? `<button class="btn-action-icon text-danger" title="Delete" onclick="app.deleteBook(${b.id})"><i data-feather="trash-2"></i></button>` : ''}
                             </div>
                         </td>
                     </tr>
@@ -792,7 +1012,7 @@ class LibraryApp {
                     <strong>${m.active_loans_count || 0}</strong> / ${m.max_books_allowed}
                 </td>
                 <td>
-                    <strong class="${Number(m.unpaid_fines_total) > 0 ? 'text-danger' : ''}">$${Number(m.unpaid_fines_total || 0).toFixed(2)}</strong>
+                    <strong class="${Number(m.unpaid_fines_total) > 0 ? 'text-danger' : ''}">₹${Number(m.unpaid_fines_total || 0).toFixed(2)}</strong>
                 </td>
                 <td>
                     <span class="badge-status ${m.status.toLowerCase()}">${m.status}</span>
@@ -800,8 +1020,9 @@ class LibraryApp {
                 <td>${m.joined_date}</td>
                 <td>
                     <div class="btn-group-actions">
-                        <button class="btn-action-icon" title="Edit Profile" onclick="app.openMemberModal(${m.id})"><i data-feather="edit-2"></i></button>
-                        <button class="btn-action-icon text-danger" title="Remove Member" onclick="app.deleteMember(${m.id})"><i data-feather="user-x"></i></button>
+                        ${this.hasPermission('members.edit') ? `<button class="btn-action-icon" title="Edit Profile" onclick="app.openMemberModal(${m.id})"><i data-feather="edit-2"></i></button>` : ''}
+                        ${this.hasPermission('members.delete') ? `<button class="btn-action-icon text-danger" title="Remove Member" onclick="app.deleteMember(${m.id})"><i data-feather="user-x"></i></button>` : ''}
+                        ${(!this.hasPermission('members.edit') && !this.hasPermission('members.delete')) ? `<span class="text-muted" style="font-size:0.75rem;">View Only</span>` : ''}
                     </div>
                 </td>
             </tr>
@@ -955,8 +1176,9 @@ class LibraryApp {
                     <td>
                         <div class="btn-group-actions">
                             ${!isReturned ? `
-                                <button class="btn-sm btn-emerald" onclick="app.openReturnModal(${l.id})">Return</button>
-                                <button class="btn-sm btn-outline" onclick="app.renewLoan(${l.id})" title="Extend loan">Renew</button>
+                                ${this.hasPermission('circulation.return') ? `<button class="btn-sm btn-emerald" onclick="app.openReturnModal(${l.id})">Return</button>` : ''}
+                                ${this.hasPermission('circulation.renew') ? `<button class="btn-sm btn-outline" onclick="app.renewLoan(${l.id})" title="Extend loan">Renew</button>` : ''}
+                                ${(!this.hasPermission('circulation.return') && !this.hasPermission('circulation.renew')) ? `<span class="text-muted" style="font-size:0.75rem;">View Only</span>` : ''}
                             ` : `
                                 <span class="text-muted" style="font-size:0.78rem;">Complete</span>
                             `}
@@ -1063,10 +1285,11 @@ class LibraryApp {
             due.setHours(0, 0, 0, 0);
 
             const diffDays = Math.max(0, Math.floor((today - due) / (1000 * 60 * 60 * 24)));
-            const fine = diffDays * 1.0;
+            const rate = Number(this.state.appSettings?.fine_per_day ?? 1.0);
+            const fine = diffDays * rate;
 
             document.getElementById('return-overdue-days').textContent = diffDays > 0 ? `${diffDays} Days Overdue` : 'On Time';
-            document.getElementById('return-fine-amount').textContent = `$${fine.toFixed(2)}`;
+            document.getElementById('return-fine-amount').textContent = `₹${fine.toFixed(2)}`;
         }
 
         modal.classList.add('open');
@@ -1135,7 +1358,7 @@ class LibraryApp {
             .filter(f => f.status === 'UNPAID')
             .reduce((acc, f) => acc + Number(f.amount || 0), 0);
 
-        document.getElementById('fines-total-unpaid-header').textContent = `$${totalUnpaid.toFixed(2)}`;
+        document.getElementById('fines-total-unpaid-header').textContent = `₹${totalUnpaid.toFixed(2)}`;
 
         if (fines.length === 0) {
             tbody.innerHTML = '<tr><td colspan="9" class="text-center py-4">No fine records found.</td></tr>';
@@ -1154,16 +1377,18 @@ class LibraryApp {
                     </td>
                     <td>${this.escapeHtml(f.book_title)}</td>
                     <td><span class="badge-status overdue">${f.days_overdue} days</span></td>
-                    <td><strong class="text-danger">$${Number(f.amount || 0).toFixed(2)}</strong></td>
+                    <td><strong class="text-danger">₹${Number(f.amount || 0).toFixed(2)}</strong></td>
                     <td><span class="badge-status ${f.status.toLowerCase()}">${f.status}</span></td>
                     <td>
                         <div style="font-size:0.8rem;">${this.escapeHtml(f.notes || '-')}</div>
                         ${f.payment_date ? `<div class="text-muted" style="font-size:0.72rem;">Paid on ${f.payment_date}</div>` : ''}
                     </td>
                     <td>
-                        ${isUnpaid ? `
-                            <button class="btn-sm btn-primary" onclick="app.openFineModal(${f.id})">Settle</button>
-                        ` : `
+                        ${isUnpaid ? (
+                            (this.hasPermission('fines.pay') || this.hasPermission('fines.waive'))
+                                ? `<button class="btn-sm btn-primary" onclick="app.openFineModal(${f.id})">Settle</button>`
+                                : `<span class="text-muted" style="font-size:0.75rem;">View Only</span>`
+                        ) : `
                             <span class="text-muted" style="font-size:0.78rem;">Settled</span>
                         `}
                     </td>
@@ -1180,8 +1405,13 @@ class LibraryApp {
         if (!modal || !fine) return;
 
         document.getElementById('fine-id').value = fineId;
-        document.getElementById('fine-modal-amount').textContent = `$${Number(fine.amount).toFixed(2)}`;
+        document.getElementById('fine-modal-amount').textContent = `₹${Number(fine.amount).toFixed(2)}`;
         document.getElementById('fine-modal-member').textContent = `Borrower: ${fine.member_name} (${fine.member_code}) - Book: ${fine.book_title}`;
+
+        const payBtn = modal.querySelector('.btn-primary');
+        const waiveBtn = modal.querySelector('.btn-outline-danger');
+        if (payBtn) payBtn.style.display = this.hasPermission('fines.pay') ? '' : 'none';
+        if (waiveBtn) waiveBtn.style.display = this.hasPermission('fines.waive') ? '' : 'none';
 
         modal.classList.add('open');
     }
@@ -1221,11 +1451,15 @@ class LibraryApp {
     // =========================================================
     async loadAuditLogs() {
         try {
-            const res = await API.getDashboardStats();
+            const res = await API.getActivityLogs({ limit: 80 });
             if (res.success) {
-                const logs = res.data.recent_activities || [];
+                const logs = res.data || [];
                 const timeline = document.getElementById('full-activity-timeline');
                 if (timeline) {
+                    if (logs.length === 0) {
+                        timeline.innerHTML = '<p class="text-muted text-center py-4">No audit trail entries recorded yet.</p>';
+                        return;
+                    }
                     timeline.innerHTML = logs.map(l => `
                         <div class="timeline-item">
                             <div class="timeline-marker">
@@ -1233,7 +1467,10 @@ class LibraryApp {
                                 <div class="timeline-line"></div>
                             </div>
                             <div class="timeline-content">
-                                <div class="timeline-action">${l.action_type}</div>
+                                <div class="timeline-action">
+                                    ${this.escapeHtml(l.action_type)}
+                                    ${l.actor_username ? `<span class="text-muted" style="font-weight:500;font-size:0.75rem;margin-left:8px;">by @${this.escapeHtml(l.actor_username)} (${this.escapeHtml(l.actor_role || '')})</span>` : ''}
+                                </div>
                                 <div class="timeline-desc">${this.escapeHtml(l.description)}</div>
                                 <div class="timeline-time">${this.formatDateTime(l.created_at)}</div>
                             </div>
@@ -1243,6 +1480,509 @@ class LibraryApp {
             }
         } catch (e) {
             console.error("Failed to load audit trail:", e);
+            this.showToast(e.message || "Could not load audit trail", "error");
+        }
+    }
+
+    // =========================================================
+    // 7. USER & HIERARCHY MANAGEMENT CONTROLLER
+    // =========================================================
+    async loadUsers() {
+        await this.filterUsers();
+    }
+
+    async filterUsers() {
+        try {
+            const search = document.getElementById('users-search-input')?.value.trim() || '';
+            const role = document.getElementById('users-role-filter')?.value || '';
+            const status = document.getElementById('users-status-filter')?.value || '';
+
+            const res = await API.getUsers({ search, role, status });
+            if (res.success) {
+                this.state.users = res.data || [];
+                const badge = document.getElementById('badge-total-users');
+                if (badge) badge.textContent = this.state.users.length;
+                this.renderUsers();
+            }
+        } catch (error) {
+            console.error("Failed to load users:", error);
+            this.showToast(error.message || "Could not fetch users", "error");
+        }
+    }
+
+    renderUsers() {
+        const tbody = document.getElementById('users-table-tbody');
+        if (!tbody) return;
+
+        const users = this.state.users || [];
+        if (users.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="8" class="text-center py-4">No user accounts found matching filters.</td></tr>';
+            return;
+        }
+
+        const totalKeysCount = (this.state.permissionsCatalog || []).reduce((acc, g) => acc + (g.permissions?.length || 0), 0);
+
+        tbody.innerHTML = users.map(u => {
+            const isSelf = u.id === this.state.currentUser?.id;
+            const isSuper = u.role === 'SUPER_ADMIN';
+            const roleClass = isSuper ? 'role-super-admin' : (u.role === 'LIBRARIAN' ? 'role-librarian' : 'role-staff');
+            const effectiveCount = Object.values(u.effective_permissions || {}).filter(Boolean).length;
+            const canManageTarget = !isSelf && (
+                this.isSuperAdmin() ||
+                (this.isLibrarian() && u.created_by === this.state.currentUser?.id && u.role !== 'SUPER_ADMIN' && this.hasPermission('users.manage_staff'))
+            );
+
+            return `
+                <tr>
+                    <td><code>${this.escapeHtml(u.user_code)}</code></td>
+                    <td>
+                        <strong>${this.escapeHtml(u.full_name)}</strong> ${isSelf ? '<span class="badge-status active" style="font-size:0.65rem;">You</span>' : ''}
+                        <div style="font-size:0.76rem;color:var(--text-muted);">@${this.escapeHtml(u.username)} &bull; ${this.escapeHtml(u.email)}</div>
+                    </td>
+                    <td><span class="role-pill ${roleClass}">${this.escapeHtml(u.role_label || u.role)}</span></td>
+                    <td>${u.creator_username ? `@${this.escapeHtml(u.creator_username)}` : '<span class="text-muted">System Root</span>'}</td>
+                    <td>
+                        ${isSuper
+                            ? '<span class="badge-status active">Unrestricted All Modules</span>'
+                            : `<span class="badge-status issued">${effectiveCount} / ${totalKeysCount} active</span>`
+                        }
+                    </td>
+                    <td><span class="badge-status ${u.status.toLowerCase()}">${u.status}</span></td>
+                    <td style="font-size:0.78rem;">${u.last_login_at ? this.formatDateTime(u.last_login_at) : '<span class="text-muted">Never</span>'}</td>
+                    <td>
+                        <div class="btn-group-actions">
+                            ${canManageTarget && !isSuper ? `
+                                <button class="btn-sm btn-outline" title="Assign Permissions" onclick="app.openPermissionsModal(${u.id})">
+                                    <i data-feather="sliders"></i> Perms
+                                </button>
+                                <button class="btn-action-icon" title="Edit Account" onclick="app.openUserModal(${u.id})">
+                                    <i data-feather="edit-2"></i>
+                                </button>
+                                <button class="btn-action-icon" title="Reset Password" onclick="app.openResetPasswordModal(${u.id})">
+                                    <i data-feather="key"></i>
+                                </button>
+                                ${u.status === 'Active' ? `
+                                    <button class="btn-action-icon" title="Suspend Account" onclick="app.changeUserStatus(${u.id}, 'Suspended')">
+                                        <i data-feather="pause-circle"></i>
+                                    </button>
+                                    <button class="btn-action-icon" title="Deactivate Account" onclick="app.changeUserStatus(${u.id}, 'Inactive')">
+                                        <i data-feather="slash"></i>
+                                    </button>
+                                ` : `
+                                    <button class="btn-action-icon text-emerald" title="Activate Account" onclick="app.changeUserStatus(${u.id}, 'Active')">
+                                        <i data-feather="check-circle"></i>
+                                    </button>
+                                `}
+                                <button class="btn-action-icon text-danger" title="Delete Account" onclick="app.deleteUser(${u.id})">
+                                    <i data-feather="trash-2"></i>
+                                </button>
+                            ` : `
+                                ${this.isSuperAdmin() && isSuper && !isSelf ? `
+                                    <button class="btn-action-icon" title="Reset Password" onclick="app.openResetPasswordModal(${u.id})"><i data-feather="key"></i></button>
+                                ` : `<span class="text-muted" style="font-size:0.75rem;">${isSelf ? 'Self Protected' : 'Protected'}</span>`}
+                            `}
+                        </div>
+                    </td>
+                </tr>
+            `;
+        }).join('');
+
+        if (window.feather) feather.replace();
+    }
+
+    openAddLibrarianModal() {
+        this.openUserModal(null, 'LIBRARIAN');
+    }
+
+    openUserModal(userId = null, preferredRole = null) {
+        const modal = document.getElementById('modal-user');
+        const form = document.getElementById('form-user');
+        const titleEl = document.getElementById('modal-user-title');
+        const roleSelect = document.getElementById('user-role-input');
+        const pwGroup = document.getElementById('user-password-group');
+        const pwLabel = document.getElementById('user-password-label');
+        const pwInput = document.getElementById('user-password-input');
+        const pwHint = document.getElementById('user-password-hint');
+        const usernameInput = document.getElementById('user-username-input');
+        const statusGroup = document.getElementById('user-status-group');
+        const statusInput = document.getElementById('user-status-input');
+        if (!modal || !form || !roleSelect) return;
+
+        form.reset();
+        document.getElementById('user-id').value = '';
+
+        // Populate allowed role options based on actor hierarchy
+        const roleOptions = [];
+        if (this.isSuperAdmin()) {
+            roleOptions.push('<option value="LIBRARIAN">Librarian</option>');
+            roleOptions.push('<option value="STAFF">Staff / User</option>');
+            roleOptions.push('<option value="SUPER_ADMIN">Super Admin</option>');
+        } else if (this.isLibrarian()) {
+            if (this.state.appSettings?.allow_librarian_create_staff !== false && this.hasPermission('users.create_staff')) {
+                roleOptions.push('<option value="STAFF">Staff / User</option>');
+            }
+            if (this.state.appSettings?.allow_librarian_create_librarian && this.hasPermission('users.create_librarian')) {
+                roleOptions.push('<option value="LIBRARIAN">Librarian (Delegated)</option>');
+            }
+        }
+        roleSelect.innerHTML = roleOptions.join('');
+
+        if (userId) {
+            const user = this.state.users.find(u => u.id === userId);
+            if (!user) return;
+            titleEl.textContent = `Edit ${user.role_label || 'Account'}: @${user.username}`;
+            document.getElementById('user-id').value = user.id;
+            document.getElementById('user-fullname-input').value = user.full_name;
+            usernameInput.value = user.username;
+            usernameInput.disabled = true;
+            document.getElementById('user-email-input').value = user.email;
+            document.getElementById('user-phone-input').value = user.phone || '';
+            document.getElementById('user-notes-input').value = user.notes || '';
+            if (!Array.from(roleSelect.options).some(o => o.value === user.role)) {
+                roleSelect.innerHTML += `<option value="${user.role}">${this.escapeHtml(user.role_label || user.role)}</option>`;
+            }
+            roleSelect.value = user.role;
+            if (statusGroup) statusGroup.style.display = '';
+            if (statusInput) statusInput.value = user.status || 'Active';
+            if (pwGroup) pwGroup.style.display = '';
+            if (pwLabel) pwLabel.textContent = 'New Password (optional)';
+            if (pwInput) {
+                pwInput.required = false;
+                pwInput.value = '';
+                pwInput.placeholder = 'Leave blank to keep current password';
+            }
+            if (pwHint) pwHint.textContent = 'Enter a new password only if you want to change it (active sessions will be reset).';
+        } else {
+            titleEl.textContent = this.isSuperAdmin() ? 'Add New Librarian / User' : 'Create Staff Account';
+            usernameInput.disabled = false;
+            if (preferredRole && Array.from(roleSelect.options).some(o => o.value === preferredRole)) {
+                roleSelect.value = preferredRole;
+            }
+            if (statusGroup) statusGroup.style.display = '';
+            if (statusInput) statusInput.value = 'Active';
+            if (pwGroup) pwGroup.style.display = '';
+            if (pwLabel) pwLabel.textContent = 'Password *';
+            if (pwInput) {
+                pwInput.required = true;
+                pwInput.value = '';
+                pwInput.placeholder = 'Enter login password';
+            }
+            if (pwHint) pwHint.textContent = 'Credentials will be used by the Librarian/User to sign in.';
+        }
+
+        modal.classList.add('open');
+    }
+
+    async handleUserSubmit(e) {
+        e.preventDefault();
+        const userId = document.getElementById('user-id').value;
+        const passwordVal = document.getElementById('user-password-input').value;
+        const payload = {
+            full_name: document.getElementById('user-fullname-input').value.trim(),
+            username: document.getElementById('user-username-input').value.trim(),
+            email: document.getElementById('user-email-input').value.trim(),
+            phone: document.getElementById('user-phone-input').value.trim() || null,
+            role: document.getElementById('user-role-input').value,
+            status: document.getElementById('user-status-input').value,
+            notes: document.getElementById('user-notes-input').value.trim() || null,
+        };
+
+        try {
+            if (userId) {
+                if (passwordVal) {
+                    payload.password = passwordVal;
+                }
+                const res = await API.updateUser(userId, payload);
+                this.showToast(res.message || 'Account updated successfully!', 'success');
+            } else {
+                payload.password = passwordVal;
+                const res = await API.createUser(payload);
+                this.showToast(res.message || 'Account created successfully!', 'success');
+            }
+            this.closeModal('modal-user');
+            await this.filterUsers();
+        } catch (error) {
+            this.showToast(error.message, 'error');
+        }
+    }
+
+    openPermissionsModal(userId) {
+        const user = this.state.users.find(u => u.id === userId);
+        const modal = document.getElementById('modal-permissions');
+        const matrixEl = document.getElementById('modal-perm-matrix');
+        if (!user || !modal || !matrixEl) return;
+
+        document.getElementById('perm-user-id').value = user.id;
+        document.getElementById('modal-perm-title').textContent = `Permissions: ${user.full_name} (@${user.username})`;
+        document.getElementById('modal-perm-subtitle').textContent = `Role: ${user.role_label || user.role} — Toggle modules and features this account may access.`;
+
+        const staffAllowed = this.state.appSettings?.staff_allowed_permissions || {};
+        const enforceCap = this.state.appSettings?.enforce_staff_permission_cap !== false;
+        const assigned = user.permissions || {};
+
+        matrixEl.innerHTML = (this.state.permissionsCatalog || []).map(group => {
+            const itemsHtml = (group.permissions || []).map(p => {
+                let disabled = false;
+                let restrictionNote = '';
+
+                if (user.role === 'STAFF') {
+                    if (p.delegable_to_staff === false) {
+                        disabled = true;
+                        restrictionNote = 'Hierarchy Restricted';
+                    } else if (staffAllowed[p.key] === false) {
+                        disabled = true;
+                        restrictionNote = 'Blocked by Super Admin';
+                    } else if (this.isLibrarian() && enforceCap && !this.hasPermission(p.key)) {
+                        disabled = true;
+                        restrictionNote = 'Not in Your Authority';
+                    }
+                } else if (user.role === 'LIBRARIAN') {
+                    if (p.requires_global_delegation && !this.state.appSettings?.allow_librarian_create_librarian && !this.isSuperAdmin()) {
+                        disabled = true;
+                        restrictionNote = 'Global Policy Off';
+                    } else if (this.isLibrarian() && !this.hasPermission(p.key)) {
+                        disabled = true;
+                        restrictionNote = 'Not in Your Authority';
+                    }
+                }
+
+                const checked = !disabled && Boolean(assigned[p.key]);
+                return `
+                    <label class="perm-check-item ${disabled ? 'disabled' : ''}">
+                        <input type="checkbox" name="perm-key" value="${p.key}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''}>
+                        <div class="perm-check-text">
+                            <strong>
+                                ${this.escapeHtml(p.label)}
+                                ${restrictionNote ? `<span class="perm-restricted-tag">(${restrictionNote})</span>` : ''}
+                            </strong>
+                            <small>${this.escapeHtml(p.description)}</small>
+                        </div>
+                    </label>
+                `;
+            }).join('');
+
+            return `
+                <div class="perm-module-card">
+                    <div class="perm-module-header">
+                        ${this.renderModuleIcon(group.icon)}
+                        <span>${this.escapeHtml(group.label)}</span>
+                    </div>
+                    <div class="perm-check-list">${itemsHtml}</div>
+                </div>
+            `;
+        }).join('');
+
+        modal.classList.add('open');
+        if (window.feather) feather.replace();
+    }
+
+    toggleAllModalPermissions(checked) {
+        document.querySelectorAll('#modal-perm-matrix input[type="checkbox"]:not(:disabled)').forEach(cb => {
+            cb.checked = checked;
+        });
+    }
+
+    async handlePermissionsSubmit(e) {
+        e.preventDefault();
+        const userId = document.getElementById('perm-user-id').value;
+        const permissions = {};
+        document.querySelectorAll('#modal-perm-matrix input[type="checkbox"]').forEach(cb => {
+            permissions[cb.value] = Boolean(cb.checked && !cb.disabled);
+        });
+
+        try {
+            const res = await API.updateUserPermissions(userId, permissions);
+            this.showToast(res.message || 'Permissions updated!', 'success');
+            this.closeModal('modal-permissions');
+            await this.filterUsers();
+        } catch (error) {
+            this.showToast(error.message, 'error');
+        }
+    }
+
+    async changeUserStatus(userId, newStatus) {
+        const user = this.state.users.find(u => u.id === userId);
+        const label = user ? `@${user.username}` : 'this user';
+        if (!confirm(`Change status of ${label} to ${newStatus}?`)) return;
+
+        try {
+            const res = await API.updateUserStatus(userId, newStatus);
+            this.showToast(res.message || `User marked ${newStatus}`, 'info');
+            await this.filterUsers();
+        } catch (error) {
+            this.showToast(error.message, 'error');
+        }
+    }
+
+    openResetPasswordModal(userId) {
+        const user = this.state.users.find(u => u.id === userId);
+        const modal = document.getElementById('modal-reset-password');
+        const form = document.getElementById('form-reset-password');
+        if (!user || !modal || !form) return;
+
+        form.reset();
+        document.getElementById('reset-pw-user-id').value = user.id;
+        document.getElementById('reset-pw-target-name').textContent = `${user.full_name} (@${user.username})`;
+        modal.classList.add('open');
+    }
+
+    async handleResetPasswordSubmit(e) {
+        e.preventDefault();
+        const userId = document.getElementById('reset-pw-user-id').value;
+        const newPw = document.getElementById('reset-pw-input').value;
+        const confirmPw = document.getElementById('reset-pw-confirm').value;
+        if (newPw !== confirmPw) {
+            this.showToast('Passwords do not match.', 'warning');
+            return;
+        }
+        try {
+            const res = await API.resetUserPassword(userId, newPw);
+            this.showToast(res.message || 'Password reset successfully!', 'success');
+            this.closeModal('modal-reset-password');
+        } catch (error) {
+            this.showToast(error.message, 'error');
+        }
+    }
+
+    async deleteUser(userId) {
+        const user = this.state.users.find(u => u.id === userId);
+        const label = user ? `${user.full_name} (@${user.username})` : 'this account';
+        if (!confirm(`Permanently delete ${label}? This action cannot be undone.`)) return;
+
+        try {
+            const res = await API.deleteUser(userId);
+            this.showToast(res.message || 'Account deleted', 'success');
+            await this.filterUsers();
+        } catch (error) {
+            this.showToast(error.message, 'error');
+        }
+    }
+
+    // =========================================================
+    // 8. SUPER ADMIN SETTINGS & SECURITY CONTROLLER
+    // =========================================================
+    async loadAdminSettings() {
+        if (!this.isSuperAdmin()) return;
+        try {
+            const res = await API.getAdminSettings();
+            if (!res.success) return;
+            const s = res.settings || {};
+            this.state.appSettings = s;
+
+            document.getElementById('set-library-name').value = s.library_name || '';
+            document.getElementById('set-loan-days').value = s.default_loan_days ?? 14;
+            document.getElementById('set-fine-per-day').value = s.fine_per_day ?? 1.0;
+            document.getElementById('set-max-renewals').value = s.max_renewals ?? 2;
+
+            document.getElementById('set-allow-lib-staff').checked = Boolean(s.allow_librarian_create_staff);
+            document.getElementById('set-allow-lib-lib').checked = Boolean(s.allow_librarian_create_librarian);
+            document.getElementById('set-enforce-staff-cap').checked = Boolean(s.enforce_staff_permission_cap);
+            document.getElementById('set-require-strong-pw').checked = Boolean(s.require_strong_password);
+            document.getElementById('set-maintenance-mode').checked = Boolean(s.maintenance_mode);
+
+            document.getElementById('set-min-pw-len').value = s.min_password_length ?? 6;
+            document.getElementById('set-max-attempts').value = s.max_failed_login_attempts ?? 5;
+            document.getElementById('set-lockout-mins').value = s.lockout_minutes ?? 15;
+            document.getElementById('set-session-mins').value = s.session_timeout_minutes ?? 480;
+
+            this.renderStaffAllowedPermMatrix(s.staff_allowed_permissions || {});
+            if (window.feather) feather.replace();
+        } catch (error) {
+            this.showToast(error.message || 'Failed to load Super Admin settings', 'error');
+        }
+    }
+
+    renderStaffAllowedPermMatrix(staffAllowed) {
+        const container = document.getElementById('settings-staff-perm-matrix');
+        if (!container) return;
+
+        container.innerHTML = (this.state.permissionsCatalog || [])
+            .filter(group => (group.permissions || []).some(p => p.delegable_to_staff))
+            .map(group => {
+                const items = group.permissions
+                    .filter(p => p.delegable_to_staff)
+                    .map(p => `
+                        <label class="perm-check-item">
+                            <input type="checkbox" name="staff-allowed-key" value="${p.key}" ${staffAllowed[p.key] ? 'checked' : ''}>
+                            <div class="perm-check-text">
+                                <strong>${this.escapeHtml(p.label)}</strong>
+                                <small>${this.escapeHtml(p.description)}</small>
+                            </div>
+                        </label>
+                    `).join('');
+                return `
+                    <div class="perm-module-card">
+                        <div class="perm-module-header">
+                            ${this.renderModuleIcon(group.icon)}
+                            <span>${this.escapeHtml(group.label)}</span>
+                        </div>
+                        <div class="perm-check-list">${items}</div>
+                    </div>
+                `;
+            }).join('');
+    }
+
+    async handleSaveAdminSettings(e) {
+        e.preventDefault();
+        const staffAllowed = {};
+        document.querySelectorAll('#settings-staff-perm-matrix input[name="staff-allowed-key"]').forEach(cb => {
+            staffAllowed[cb.value] = Boolean(cb.checked);
+        });
+
+        const payload = {
+            library_name: document.getElementById('set-library-name').value.trim(),
+            default_loan_days: parseInt(document.getElementById('set-loan-days').value, 10),
+            fine_per_day: parseFloat(document.getElementById('set-fine-per-day').value),
+            max_renewals: parseInt(document.getElementById('set-max-renewals').value, 10),
+            allow_librarian_create_staff: document.getElementById('set-allow-lib-staff').checked,
+            allow_librarian_create_librarian: document.getElementById('set-allow-lib-lib').checked,
+            enforce_staff_permission_cap: document.getElementById('set-enforce-staff-cap').checked,
+            require_strong_password: document.getElementById('set-require-strong-pw').checked,
+            maintenance_mode: document.getElementById('set-maintenance-mode').checked,
+            min_password_length: parseInt(document.getElementById('set-min-pw-len').value, 10),
+            max_failed_login_attempts: parseInt(document.getElementById('set-max-attempts').value, 10),
+            lockout_minutes: parseInt(document.getElementById('set-lockout-mins').value, 10),
+            session_timeout_minutes: parseInt(document.getElementById('set-session-mins').value, 10),
+            staff_allowed_permissions: staffAllowed,
+        };
+
+        try {
+            const res = await API.updateAdminSettings(payload);
+            this.state.appSettings = res.settings || payload;
+            this.showToast(res.message || 'Settings saved!', 'success');
+        } catch (error) {
+            this.showToast(error.message, 'error');
+        }
+    }
+
+    // =========================================================
+    // 9. CHANGE OWN PASSWORD
+    // =========================================================
+    openOwnPasswordModal() {
+        const modal = document.getElementById('modal-change-own-password');
+        const form = document.getElementById('form-own-password');
+        if (!modal || !form) return;
+        form.reset();
+        modal.classList.add('open');
+    }
+
+    async handleOwnPasswordSubmit(e) {
+        e.preventDefault();
+        const current_password = document.getElementById('own-pw-current').value;
+        const new_password = document.getElementById('own-pw-new').value;
+        const confirm_password = document.getElementById('own-pw-confirm').value;
+
+        if (new_password !== confirm_password) {
+            this.showToast('New passwords do not match.', 'warning');
+            return;
+        }
+
+        try {
+            const res = await API.changeOwnPassword({ current_password, new_password });
+            this.showToast(res.message || 'Password updated!', 'success');
+            this.closeModal('modal-change-own-password');
+        } catch (error) {
+            this.showToast(error.message, 'error');
         }
     }
 
@@ -1286,6 +2026,13 @@ class LibraryApp {
             toast.style.transition = 'all 0.3s ease';
             setTimeout(() => toast.remove(), 300);
         }, 4000);
+    }
+
+    renderModuleIcon(iconName) {
+        if (iconName === 'indian-rupee' || iconName === 'dollar-sign') {
+            return '<svg class="feather feather-rupee" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12"/><path d="M6 8h12"/><path d="M6 13l8.5 8"/><path d="M6 13h3"/><path d="M9 13c6.667 0 6.667-10 0-10"/></svg>';
+        }
+        return `<i data-feather="${iconName || 'shield'}"></i>`;
     }
 
     escapeHtml(str) {

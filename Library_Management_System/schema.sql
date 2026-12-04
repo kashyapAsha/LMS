@@ -81,6 +81,7 @@ CREATE TABLE IF NOT EXISTS `loans` (
     FOREIGN KEY (`member_id`) REFERENCES `members`(`id`) ON DELETE RESTRICT,
     INDEX `idx_loans_status` (`status`),
     INDEX `idx_loans_due_date` (`due_date`),
+    INDEX `idx_loans_status_due` (`status`, `due_date`),
     INDEX `idx_loans_member` (`member_id`),
     INDEX `idx_loans_book` (`book_id`)
 ) ENGINE=InnoDB;
@@ -111,7 +112,46 @@ CREATE TABLE IF NOT EXISTS `activity_logs` (
     `description` TEXT NOT NULL,
     `entity_type` VARCHAR(50) DEFAULT NULL,
     `entity_id` INT DEFAULT NULL,
-    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    `actor_user_id` INT DEFAULT NULL,
+    `actor_username` VARCHAR(80) DEFAULT NULL,
+    `actor_role` VARCHAR(30) DEFAULT NULL,
+    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX `idx_activity_created_at` (`created_at`)
+) ENGINE=InnoDB;
+
+-- 7. USERS & HIERARCHICAL RBAC TABLE (Super Admin -> Librarian -> Staff)
+CREATE TABLE IF NOT EXISTS `users` (
+    `id` INT AUTO_INCREMENT PRIMARY KEY,
+    `user_code` VARCHAR(30) NOT NULL UNIQUE,
+    `username` VARCHAR(80) NOT NULL UNIQUE,
+    `full_name` VARCHAR(150) NOT NULL,
+    `email` VARCHAR(150) NOT NULL UNIQUE,
+    `phone` VARCHAR(30) DEFAULT NULL,
+    `password_hash` VARCHAR(255) NOT NULL,
+    `role` ENUM('SUPER_ADMIN', 'LIBRARIAN', 'STAFF') NOT NULL DEFAULT 'STAFF',
+    `status` ENUM('Active', 'Inactive', 'Suspended') NOT NULL DEFAULT 'Active',
+    `permissions` TEXT NOT NULL,
+    `created_by` INT DEFAULT NULL,
+    `failed_login_attempts` INT NOT NULL DEFAULT 0,
+    `locked_until` DATETIME DEFAULT NULL,
+    `session_version` INT NOT NULL DEFAULT 1,
+    `last_login_at` DATETIME DEFAULT NULL,
+    `notes` VARCHAR(255) DEFAULT NULL,
+    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    FOREIGN KEY (`created_by`) REFERENCES `users`(`id`) ON DELETE SET NULL,
+    INDEX `idx_users_role` (`role`),
+    INDEX `idx_users_status` (`status`),
+    INDEX `idx_users_created_by` (`created_by`)
+) ENGINE=InnoDB;
+
+-- 8. APPLICATION & SECURITY SETTINGS TABLE (Super Admin Controlled)
+CREATE TABLE IF NOT EXISTS `app_settings` (
+    `setting_key` VARCHAR(100) PRIMARY KEY,
+    `setting_value` TEXT NOT NULL,
+    `description` VARCHAR(255) DEFAULT NULL,
+    `updated_by` INT DEFAULT NULL,
+    `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
 
 -- ==========================================================

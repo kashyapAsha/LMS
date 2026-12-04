@@ -1,6 +1,7 @@
 import os
 import pymysql
 from config import Config
+from database import ensure_rbac_schema
 
 def initialize_database():
     """Reads schema.sql and runs it against the local MySQL instance."""
@@ -42,6 +43,7 @@ def initialize_database():
                         print(f"Notice on statement: {stmt[:40]}... -> {stmt_err}")
                         
         conn.close()
+        ensure_rbac_schema()
         print("\nDatabase 'library_management_system' initialized and seeded successfully!")
         print("=" * 60)
         return True
