@@ -73,18 +73,6 @@
             });
         }
 
-        // Quick-Fill Hierarchy Account Buttons
-        document.querySelectorAll('.btn-role-fill').forEach(btn => {
-            btn.addEventListener('click', () => {
-                const u = btn.getAttribute('data-user') || '';
-                const p = btn.getAttribute('data-pass') || '';
-                if (usernameInput) usernameInput.value = u;
-                if (passwordInput) passwordInput.value = p;
-                hideError();
-                usernameInput?.focus();
-            });
-        });
-
         function showError(msg) {
             if (errorMessage) {
                 errorMessage.textContent = msg || 'Invalid username or password.';
