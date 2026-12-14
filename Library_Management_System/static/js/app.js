@@ -20,6 +20,10 @@ class LibraryApp {
             appSettings: {},
             lastChartsData: null,
             selectedCategory: '',
+            booksPage: 1,
+            booksPerPage: 40,
+            booksTotalCount: 0,
+            booksPagination: { page: 1, per_page: 40, total: 0, total_pages: 1 },
             loanStatusFilter: 'ALL',
             fineStatusFilter: 'ALL'
         };
@@ -306,6 +310,7 @@ class LibraryApp {
                     const bookSearch = document.getElementById('books-search-input');
                     if (bookSearch) {
                         bookSearch.value = term;
+                        this.state.booksPage = 1;
                         this.filterBooks();
                     }
                 }
@@ -317,14 +322,24 @@ class LibraryApp {
         document.getElementById('view-mode-table')?.addEventListener('click', () => this.setBooksViewMode('table'));
 
         // Books Filters
-        document.getElementById('books-search-input')?.addEventListener('input', () => this.debounceSearch(() => this.filterBooks()));
+        document.getElementById('books-search-input')?.addEventListener('input', () => this.debounceSearch(() => {
+            this.state.booksPage = 1;
+            this.filterBooks();
+        }));
         document.getElementById('books-category-filter')?.addEventListener('change', (e) => {
             this.state.selectedCategory = e.target.value;
+            this.state.booksPage = 1;
             this.renderCategoryChips();
             this.filterBooks();
         });
-        document.getElementById('books-avail-filter')?.addEventListener('change', () => this.filterBooks());
-        document.getElementById('books-sort-filter')?.addEventListener('change', () => this.filterBooks());
+        document.getElementById('books-avail-filter')?.addEventListener('change', () => {
+            this.state.booksPage = 1;
+            this.filterBooks();
+        });
+        document.getElementById('books-sort-filter')?.addEventListener('change', () => {
+            this.state.booksPage = 1;
+            this.filterBooks();
+        });
 
         // Members Filters
         document.getElementById('members-search-input')?.addEventListener('input', () => this.debounceSearch(() => this.filterMembers()));
@@ -661,9 +676,10 @@ class LibraryApp {
         const chipsContainer = document.getElementById('books-category-chips');
         if (!chipsContainer) return;
 
+        const allCount = this.state.booksTotalCount || this.state.booksPagination?.total || this.state.books.length || 0;
         chipsContainer.innerHTML = `
             <button class="chip-btn ${this.state.selectedCategory === '' ? 'active' : ''}" onclick="app.selectCategoryChip('')">
-                <i data-feather="layers"></i> All (${this.state.books.length || 0})
+                <i data-feather="layers"></i> All (${allCount})
             </button>
             ${this.state.categories.map(c => `
                 <button class="chip-btn ${this.state.selectedCategory == c.id ? 'active' : ''}" onclick="app.selectCategoryChip('${c.id}')">
@@ -677,6 +693,7 @@ class LibraryApp {
 
     selectCategoryChip(categoryId) {
         this.state.selectedCategory = categoryId;
+        this.state.booksPage = 1;
         const filterSelect = document.getElementById('books-category-filter');
         if (filterSelect) filterSelect.value = categoryId;
         this.renderCategoryChips();
@@ -703,15 +720,93 @@ class LibraryApp {
             const availability = document.getElementById('books-avail-filter')?.value || 'all';
             const sort_by = document.getElementById('books-sort-filter')?.value || 'newest';
 
-            const res = await API.getBooks({ search, category_id, availability, sort_by });
+            const res = await API.getBooks({
+                search,
+                category_id,
+                availability,
+                sort_by,
+                page: this.state.booksPage,
+                per_page: this.state.booksPerPage
+            });
             if (res.success) {
                 this.state.books = res.data || [];
+                this.state.booksPagination = res.pagination || {
+                    page: this.state.booksPage,
+                    per_page: this.state.booksPerPage,
+                    total: this.state.books.length,
+                    total_pages: 1
+                };
+                this.state.booksPage = this.state.booksPagination.page || 1;
+                if (!search && !category_id && availability === 'all') {
+                    this.state.booksTotalCount = this.state.booksPagination.total;
+                }
+                this.renderCategoryChips();
                 this.renderBooks();
+                this.renderBooksPagination();
             }
         } catch (error) {
             console.error("Failed to fetch books:", error);
             this.showToast("Could not load books catalog", "error");
         }
+    }
+
+    goToBooksPage(page) {
+        const totalPages = this.state.booksPagination?.total_pages || 1;
+        const target = Math.max(1, Math.min(Number(page) || 1, totalPages));
+        if (target === this.state.booksPage) return;
+        this.state.booksPage = target;
+        this.filterBooks();
+        document.getElementById('pane-books')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    renderBooksPagination() {
+        const bar = document.getElementById('books-pagination-bar');
+        if (!bar) return;
+
+        const pagination = this.state.booksPagination || {};
+        const total = Number(pagination.total || 0);
+        const perPage = Number(pagination.per_page || this.state.booksPerPage || 40);
+        const totalPages = Number(pagination.total_pages || 1);
+        const current = Number(pagination.page || 1);
+
+        if (total === 0) {
+            bar.innerHTML = '';
+            bar.style.display = 'none';
+            return;
+        }
+
+        bar.style.display = '';
+        const start = ((current - 1) * perPage) + 1;
+        const end = Math.min(current * perPage, total);
+
+        const pages = [];
+        for (let p = 1; p <= totalPages; p++) {
+            const nearCurrent = Math.abs(p - current) <= 1;
+            const nearStart = current <= 3 && p <= 5;
+            const nearEnd = current >= totalPages - 2 && p >= totalPages - 4;
+            if (p === 1 || p === totalPages || nearCurrent || nearStart || nearEnd) {
+                pages.push(p);
+            }
+        }
+
+        let pageButtons = '';
+        let prev = 0;
+        for (const p of pages) {
+            if (prev && p - prev > 1) {
+                pageButtons += '<span class="page-ellipsis">...</span>';
+            }
+            pageButtons += `<button type="button" class="page-btn ${p === current ? 'active' : ''}" onclick="app.goToBooksPage(${p})">${p}</button>`;
+            prev = p;
+        }
+
+        bar.innerHTML = `
+            <div class="pagination-info">Showing <strong>${start}–${end}</strong> of <strong>${total}</strong> books</div>
+            <div class="pagination-controls">
+                <button type="button" class="page-btn" ${current <= 1 ? 'disabled' : ''} onclick="app.goToBooksPage(${current - 1})">Previous</button>
+                ${pageButtons}
+                <button type="button" class="page-btn" ${current >= totalPages ? 'disabled' : ''} onclick="app.goToBooksPage(${current + 1})">Next</button>
+            </div>
+        `;
     }
 
     renderBooks() {
@@ -888,6 +983,7 @@ class LibraryApp {
         }
     }
 
+
     async deleteBook(bookId) {
         const book = this.state.books.find(b => b.id === bookId);
         const name = book ? `"${book.title}"` : 'this book';
@@ -905,6 +1001,7 @@ class LibraryApp {
             this.showToast(error.message, 'error');
         }
     }
+
 
     async viewBookDetails(bookId) {
         try {
@@ -1005,7 +1102,8 @@ class LibraryApp {
                 <td><code>${m.member_code}</code></td>
                 <td>
                     <strong>${this.escapeHtml(m.full_name)}</strong>
-                    <div style="font-size:0.75rem;color:var(--text-muted);">${this.escapeHtml(m.email)} | ${this.escapeHtml(m.phone)}</div>
+                    <div style="font-size:0.75rem;color:var(--text-muted);">Emp ID: ${this.escapeHtml(m.email)} | ${this.escapeHtml(m.phone)}</div>
+                    ${(m.designation || m.railway_zone_division) ? `<div style="font-size:0.73rem;color:var(--text-secondary);">${this.escapeHtml([m.designation, m.railway_zone_division].filter(Boolean).join(' • '))}</div>` : ''}
                 </td>
                 <td><span class="badge-status active">${m.membership_type}</span></td>
                 <td>
@@ -1034,6 +1132,7 @@ class LibraryApp {
     openMemberModal(memberId = null) {
         const modal = document.getElementById('modal-member');
         const titleEl = document.getElementById('modal-member-title');
+        const submitBtn = document.getElementById('btn-submit-member');
         const form = document.getElementById('form-member');
         if (!modal || !form) return;
 
@@ -1044,10 +1143,13 @@ class LibraryApp {
             const member = this.state.members.find(m => m.id === memberId);
             if (member) {
                 titleEl.textContent = 'Edit Member Profile';
+                if (submitBtn) submitBtn.textContent = 'Save Changes';
                 document.getElementById('member-id').value = member.id;
                 document.getElementById('member-name-input').value = member.full_name;
                 document.getElementById('member-email-input').value = member.email;
                 document.getElementById('member-phone-input').value = member.phone;
+                document.getElementById('member-designation-input').value = member.designation || '';
+                document.getElementById('member-zone-input').value = member.railway_zone_division || '';
                 document.getElementById('member-address-input').value = member.address || '';
                 document.getElementById('member-type-input').value = member.membership_type;
                 document.getElementById('member-max-input').value = member.max_books_allowed;
@@ -1055,6 +1157,7 @@ class LibraryApp {
             }
         } else {
             titleEl.textContent = 'Register New Library Member';
+            if (submitBtn) submitBtn.textContent = 'Register Member';
             document.getElementById('member-type-input').value = 'Student';
             document.getElementById('member-max-input').value = '5';
             document.getElementById('member-status-input').value = 'Active';
@@ -1075,8 +1178,11 @@ class LibraryApp {
 
         const payload = {
             full_name: document.getElementById('member-name-input').value.trim(),
+            emp_id: document.getElementById('member-email-input').value.trim(),
             email: document.getElementById('member-email-input').value.trim(),
             phone: document.getElementById('member-phone-input').value.trim(),
+            designation: document.getElementById('member-designation-input').value.trim() || null,
+            railway_zone_division: document.getElementById('member-zone-input').value.trim() || null,
             address: document.getElementById('member-address-input').value.trim() || null,
             membership_type: document.getElementById('member-type-input').value,
             max_books_allowed: parseInt(document.getElementById('member-max-input').value, 10),
@@ -1100,6 +1206,7 @@ class LibraryApp {
         }
     }
 
+
     async deleteMember(memberId) {
         const member = this.state.members.find(m => m.id === memberId);
         const name = member ? `"${member.full_name}"` : 'this member';
@@ -1117,6 +1224,7 @@ class LibraryApp {
             this.showToast(error.message, 'error');
         }
     }
+
 
     // =========================================================
     // 4. CIRCULATION (LOANS) CONTROLLER
@@ -1267,6 +1375,7 @@ class LibraryApp {
         }
     }
 
+
     openReturnModal(loanId) {
         const loan = (this.state.loans || []).find(l => l.id === loanId);
         const modal = document.getElementById('modal-return');
@@ -1313,6 +1422,7 @@ class LibraryApp {
         }
     }
 
+
     async renewLoan(loanId) {
         if (!confirm('Extend this book loan by 14 days?')) return;
 
@@ -1325,6 +1435,7 @@ class LibraryApp {
             this.showToast(error.message, 'error');
         }
     }
+
 
     // =========================================================
     // 5. FINES CONTROLLER
@@ -1431,6 +1542,7 @@ class LibraryApp {
         }
     }
 
+
     async waiveFine() {
         const fineId = document.getElementById('fine-id').value;
         if (!confirm('Are you sure you want to waive this fine penalty?')) return;
@@ -1445,6 +1557,7 @@ class LibraryApp {
             this.showToast(error.message, 'error');
         }
     }
+
 
     // =========================================================
     // 6. AUDIT LOGS CONTROLLER
@@ -1706,6 +1819,7 @@ class LibraryApp {
         }
     }
 
+
     openPermissionsModal(userId) {
         const user = this.state.users.find(u => u.id === userId);
         const modal = document.getElementById('modal-permissions');
@@ -1800,6 +1914,7 @@ class LibraryApp {
         }
     }
 
+
     async changeUserStatus(userId, newStatus) {
         const user = this.state.users.find(u => u.id === userId);
         const label = user ? `@${user.username}` : 'this user';
@@ -1813,6 +1928,7 @@ class LibraryApp {
             this.showToast(error.message, 'error');
         }
     }
+
 
     openResetPasswordModal(userId) {
         const user = this.state.users.find(u => u.id === userId);
@@ -1844,6 +1960,7 @@ class LibraryApp {
         }
     }
 
+
     async deleteUser(userId) {
         const user = this.state.users.find(u => u.id === userId);
         const label = user ? `${user.full_name} (@${user.username})` : 'this account';
@@ -1857,6 +1974,7 @@ class LibraryApp {
             this.showToast(error.message, 'error');
         }
     }
+
 
     // =========================================================
     // 8. SUPER ADMIN SETTINGS & SECURITY CONTROLLER
@@ -1886,6 +2004,8 @@ class LibraryApp {
             document.getElementById('set-session-mins').value = s.session_timeout_minutes ?? 480;
 
             this.renderStaffAllowedPermMatrix(s.staff_allowed_permissions || {});
+            await this.loadCategories();
+            this.renderSettingsCategories();
             if (window.feather) feather.replace();
         } catch (error) {
             this.showToast(error.message || 'Failed to load Super Admin settings', 'error');
@@ -1955,6 +2075,63 @@ class LibraryApp {
         }
     }
 
+
+    renderSettingsCategories() {
+        const container = document.getElementById('settings-categories-list');
+        if (!container) return;
+
+        const categories = this.state.categories || [];
+        if (categories.length === 0) {
+            container.innerHTML = '<div class="text-muted">No book categories configured yet.</div>';
+            return;
+        }
+
+        container.innerHTML = categories.map(c => `
+            <div class="category-admin-item">
+                <div class="category-admin-meta">
+                    <span class="category-color-dot" style="background:${this.escapeHtml(c.color || '#6366f1')};"></span>
+                    <div class="category-admin-text">
+                        <strong title="${this.escapeHtml(c.name)}">${this.escapeHtml(c.name)}</strong>
+                        ${c.description ? `<small title="${this.escapeHtml(c.description)}">${this.escapeHtml(c.description)}</small>` : ''}
+                    </div>
+                </div>
+                <span class="category-count-pill">${Number(c.book_count || 0)} books</span>
+            </div>
+        `).join('');
+    }
+
+    async handleCreateCategory(e) {
+        e.preventDefault();
+        if (!this.isSuperAdmin()) {
+            this.showToast('Only Super Admin can create book categories.', 'error');
+            return;
+        }
+
+        const nameInput = document.getElementById('cat-name-input');
+        const colorInput = document.getElementById('cat-color-input');
+        const descInput = document.getElementById('cat-desc-input');
+
+        const name = nameInput?.value.trim() || '';
+        const color = colorInput?.value || '#6366f1';
+        const description = descInput?.value.trim() || '';
+
+        if (!name) {
+            this.showToast('Category name is required.', 'warning');
+            return;
+        }
+
+        try {
+            const res = await API.createCategory({ name, color, description });
+            document.getElementById('form-create-category')?.reset();
+            if (colorInput) colorInput.value = '#6366f1';
+            this.showToast(res.message || 'Category created successfully!', 'success');
+            await this.loadCategories();
+            this.renderSettingsCategories();
+        } catch (error) {
+            this.showToast(error.message || 'Failed to create category', 'error');
+        }
+    }
+
     // =========================================================
     // 9. CHANGE OWN PASSWORD
     // =========================================================
@@ -1985,6 +2162,7 @@ class LibraryApp {
             this.showToast(error.message, 'error');
         }
     }
+
 
     // =========================================================
     // MODALS & NOTIFICATIONS HELPERS

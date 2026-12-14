@@ -318,6 +318,20 @@ def ensure_rbac_schema():
         if ('activity_logs', 'idx_activity_created_at') not in existing_indexes:
             execute_db("CREATE INDEX idx_activity_created_at ON activity_logs (created_at)")
 
+        # Upgrade members table with designation and railway_zone_division if missing
+        member_cols = {
+            row['COLUMN_NAME']
+            for row in query_db("""
+                SELECT COLUMN_NAME
+                FROM INFORMATION_SCHEMA.COLUMNS
+                WHERE TABLE_SCHEMA = %s AND TABLE_NAME = 'members'
+            """, (Config.DB_NAME,))
+        }
+        if 'designation' not in member_cols:
+            execute_db("ALTER TABLE members ADD COLUMN designation VARCHAR(120) DEFAULT NULL")
+        if 'railway_zone_division' not in member_cols:
+            execute_db("ALTER TABLE members ADD COLUMN railway_zone_division VARCHAR(150) DEFAULT NULL")
+
         # Seed missing default app_settings
         existing_settings = {r['setting_key'] for r in query_db("SELECT setting_key FROM app_settings")}
         missing_defaults = {

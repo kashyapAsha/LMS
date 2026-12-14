@@ -55,7 +55,7 @@ OVERDUE_SYNC_PREFIXES = ('/api/dashboard', '/api/loans', '/api/fines', '/api/sid
 @app.before_request
 def before_request():
     if request.path.startswith('/api/'):
-        if request.path in PUBLIC_API_PATHS:
+        if request.path in PUBLIC_API_PATHS or request.path.startswith('/api/public/'):
             return None
         _, _, _, err = load_authenticated_user()
         if err:
@@ -113,6 +113,10 @@ def optimize_response(response):
 def landing():
     return render_template('login.html')
 
+@app.route('/catalog')
+def public_catalog_page():
+    return render_template('catalog.html')
+
 @app.route('/dashboard')
 @app.route('/app')
 def dashboard():
@@ -120,6 +124,143 @@ def dashboard():
     if err:
         return redirect('/login')
     return render_template('index.html')
+
+# -------------------------------------------------------------
+# 0. Public View-Only Book Catalog APIs (No Login Required)
+# -------------------------------------------------------------
+@app.route('/api/public/categories', methods=['GET'])
+def get_public_categories():
+    try:
+        cats = query_db("""
+            SELECT c.id, c.name, c.description, c.icon, c.color,
+                   COUNT(b.id) AS book_count,
+                   COALESCE(SUM(b.total_copies), 0) AS total_copies
+            FROM categories c
+            LEFT JOIN books b ON b.category_id = c.id
+            GROUP BY c.id, c.name, c.description, c.icon, c.color
+            ORDER BY c.name ASC
+        """)
+        return jsonify({'success': True, 'data': serialize_rows(cats)})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+def _fetch_books_catalog(public_only=False, paginate=False):
+    """Shared filter, sort, and optional LIMIT/OFFSET pagination for books catalog APIs."""
+    search = request.args.get('search', '').strip()
+    category_id = request.args.get('category_id', '')
+    availability = request.args.get('availability', 'all')
+    sort_by = request.args.get('sort_by', 'newest')
+
+    where_sql = " WHERE 1=1"
+    params = []
+
+    if search:
+        where_sql += " AND (b.title LIKE %s OR b.author LIKE %s OR b.isbn LIKE %s OR b.publisher LIKE %s)"
+        pattern = f"%{search}%"
+        params.extend([pattern, pattern, pattern, pattern])
+
+    if category_id and category_id.isdigit():
+        where_sql += " AND b.category_id = %s"
+        params.append(int(category_id))
+
+    if availability == 'available':
+        where_sql += " AND b.available_copies > 0"
+    elif availability == 'unavailable':
+        where_sql += " AND b.available_copies = 0"
+
+    order_map = {
+        'title_asc': " ORDER BY b.title ASC, b.id DESC",
+        'author_asc': " ORDER BY b.author ASC, b.id DESC",
+        'copies_desc': " ORDER BY b.total_copies DESC, b.id DESC",
+        'available_desc': " ORDER BY b.available_copies DESC, b.id DESC",
+    }
+    order_sql = order_map.get(sort_by, " ORDER BY b.id DESC")
+
+    if public_only:
+        # Intentionally excludes shelf_location for public view-only catalog
+        select_cols = """
+            b.id, b.isbn, b.title, b.author, b.category_id, b.publisher,
+            b.publication_year, b.total_copies, b.available_copies,
+            b.description, b.cover_color, b.created_at,
+            c.name AS category_name, c.color AS category_color, c.icon AS category_icon
+        """
+    else:
+        select_cols = """
+            b.*, c.name AS category_name, c.color AS category_color, c.icon AS category_icon,
+            (b.total_copies - b.available_copies) AS borrowed_copies
+        """
+
+    if not paginate:
+        rows = query_db(
+            f"SELECT {select_cols} FROM books b LEFT JOIN categories c ON b.category_id = c.id {where_sql} {order_sql}",
+            params,
+        )
+        return rows, None
+
+    try:
+        page = max(1, int(request.args.get('page', 1)))
+    except (TypeError, ValueError):
+        page = 1
+    try:
+        per_page = min(100, max(1, int(request.args.get('per_page', 40))))
+    except (TypeError, ValueError):
+        per_page = 40
+
+    with pooled_connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(f"SELECT COUNT(*) AS total FROM books b {where_sql}", params)
+            total = int((cursor.fetchone() or {}).get('total', 0))
+            total_pages = max(1, (total + per_page - 1) // per_page)
+            page = min(page, total_pages)
+            offset = (page - 1) * per_page
+            cursor.execute(
+                f"SELECT {select_cols} FROM books b LEFT JOIN categories c ON b.category_id = c.id {where_sql} {order_sql} LIMIT %s OFFSET %s",
+                params + [per_page, offset],
+            )
+            rows = cursor.fetchall()
+
+    return rows, {
+        'page': page,
+        'per_page': per_page,
+        'total': total,
+        'total_pages': total_pages,
+    }
+
+
+@app.route('/api/public/books', methods=['GET'])
+def get_public_books():
+    try:
+        books, pagination = _fetch_books_catalog(public_only=True, paginate=True)
+        return jsonify({
+            'success': True,
+            'count': len(books),
+            'total': pagination['total'],
+            'pagination': pagination,
+            'data': serialize_rows(books),
+        })
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/public/books/<int:book_id>', methods=['GET'])
+def get_public_book_details(book_id):
+    try:
+        # Intentionally excludes shelf_location and member borrowing history
+        book = query_db("""
+            SELECT b.id, b.isbn, b.title, b.author, b.category_id, b.publisher,
+                   b.publication_year, b.total_copies, b.available_copies,
+                   b.description, b.cover_color, b.created_at,
+                   c.name AS category_name, c.color AS category_color, c.icon AS category_icon
+            FROM books b
+            LEFT JOIN categories c ON b.category_id = c.id
+            WHERE b.id = %s
+        """, (book_id,), one=True)
+
+        if not book:
+            return jsonify({'success': False, 'error': 'Book not found'}), 404
+
+        return jsonify({'success': True, 'data': serialize_row(book)})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
 
 # -------------------------------------------------------------
 # 1. Dashboard & Analytics APIs
@@ -254,47 +395,13 @@ def get_dashboard_charts():
 @require_permission('books.view', 'circulation.issue', any_of=True)
 def get_books():
     try:
-        search = request.args.get('search', '').strip()
-        category_id = request.args.get('category_id', '')
-        availability = request.args.get('availability', 'all')
-        sort_by = request.args.get('sort_by', 'newest')
-        
-        query = """
-            SELECT b.*, c.name AS category_name, c.color AS category_color, c.icon AS category_icon,
-                   (b.total_copies - b.available_copies) AS borrowed_copies
-            FROM books b
-            LEFT JOIN categories c ON b.category_id = c.id
-            WHERE 1=1
-        """
-        params = []
-        
-        if search:
-            query += " AND (b.title LIKE %s OR b.author LIKE %s OR b.isbn LIKE %s OR b.publisher LIKE %s)"
-            pattern = f"%{search}%"
-            params.extend([pattern, pattern, pattern, pattern])
-            
-        if category_id and category_id.isdigit():
-            query += " AND b.category_id = %s"
-            params.append(int(category_id))
-            
-        if availability == 'available':
-            query += " AND b.available_copies > 0"
-        elif availability == 'unavailable':
-            query += " AND b.available_copies = 0"
-            
-        if sort_by == 'title_asc':
-            query += " ORDER BY b.title ASC"
-        elif sort_by == 'author_asc':
-            query += " ORDER BY b.author ASC"
-        elif sort_by == 'copies_desc':
-            query += " ORDER BY b.total_copies DESC"
-        elif sort_by == 'available_desc':
-            query += " ORDER BY b.available_copies DESC"
-        else:
-            query += " ORDER BY b.id DESC"
-            
-        books = query_db(query, params)
-        return jsonify({'success': True, 'count': len(books), 'data': serialize_rows(books)})
+        paginate = ('page' in request.args) or ('per_page' in request.args)
+        books, pagination = _fetch_books_catalog(public_only=False, paginate=paginate)
+        resp = {'success': True, 'count': len(books), 'data': serialize_rows(books)}
+        if pagination is not None:
+            resp['total'] = pagination['total']
+            resp['pagination'] = pagination
+        return jsonify(resp)
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
 
@@ -458,17 +565,25 @@ def manage_categories():
         except Exception as e:
             return jsonify({'success': False, 'error': str(e)}), 500
     else:
-        if not (g.current_user['role'] == 'SUPER_ADMIN' or g.effective_permissions.get('books.create')):
-            return jsonify({'success': False, 'error': 'Access denied: books.create permission required.'}), 403
+        if g.current_user['role'] != 'SUPER_ADMIN':
+            return jsonify({'success': False, 'error': 'Access denied: only Super Admin can create book categories.'}), 403
         try:
             data = request.json or {}
             name = data.get('name', '').strip()
             description = data.get('description', '').strip()
-            icon = data.get('icon', 'book').strip()
-            color = data.get('color', '#6366f1').strip()
+            icon = data.get('icon', 'book').strip() or 'book'
+            color = data.get('color', '#6366f1').strip() or '#6366f1'
             
             if not name:
                 return jsonify({'success': False, 'error': 'Category name is required'}), 400
+
+            existing = query_db(
+                "SELECT id FROM categories WHERE LOWER(name) = LOWER(%s) LIMIT 1",
+                (name,),
+                one=True
+            )
+            if existing:
+                return jsonify({'success': False, 'error': 'A category with this name already exists'}), 409
                 
             new_id = insert_db("""
                 INSERT INTO categories (name, description, icon, color)
@@ -504,9 +619,9 @@ def get_members():
         params = []
         
         if search:
-            query += " AND (m.full_name LIKE %s OR m.member_code LIKE %s OR m.email LIKE %s OR m.phone LIKE %s)"
+            query += " AND (m.full_name LIKE %s OR m.member_code LIKE %s OR m.email LIKE %s OR m.phone LIKE %s OR m.designation LIKE %s OR m.railway_zone_division LIKE %s)"
             pattern = f"%{search}%"
-            params.extend([pattern, pattern, pattern, pattern])
+            params.extend([pattern, pattern, pattern, pattern, pattern, pattern])
             
         if membership_type:
             query += " AND m.membership_type = %s"
@@ -564,9 +679,11 @@ def register_member():
     try:
         data = request.json or {}
         full_name = data.get('full_name', '').strip()
-        email = data.get('email', '').strip()
+        email = (data.get('emp_id') or data.get('email') or '').strip()
         phone = data.get('phone', '').strip()
-        address = data.get('address', '').strip() or None
+        designation = (data.get('designation') or '').strip() or None
+        railway_zone_division = (data.get('railway_zone_division') or '').strip() or None
+        address = (data.get('address') or '').strip() or None
         membership_type = data.get('membership_type', 'Student')
         
         type_limits = {'Student': 5, 'Faculty': 10, 'Premium': 8, 'Standard': 3}
@@ -574,11 +691,11 @@ def register_member():
         status = data.get('status', 'Active')
         
         if not full_name or not email or not phone:
-            return jsonify({'success': False, 'error': 'Name, email, and phone are required fields.'}), 400
+            return jsonify({'success': False, 'error': 'Name, Emp ID, and phone are required fields.'}), 400
             
-        # Check duplicate email
+        # Check duplicate Emp ID / email
         if query_db("SELECT id FROM members WHERE email = %s", (email,), one=True):
-            return jsonify({'success': False, 'error': f'Member with email {email} already exists.'}), 400
+            return jsonify({'success': False, 'error': f'Member with Emp ID {email} already exists.'}), 400
             
         # Generate member code
         last_id = query_db("SELECT COALESCE(MAX(id), 0) + 1001 AS next_seq FROM members", one=True)['next_seq']
@@ -588,11 +705,11 @@ def register_member():
         expiry = today + timedelta(days=365) # 1 year validity default
         
         new_id = insert_db("""
-            INSERT INTO members (member_code, full_name, email, phone, address, membership_type, 
-                                 max_books_allowed, status, joined_date, expiry_date)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        """, (member_code, full_name, email, phone, address, membership_type,
-              max_books, status, today, expiry))
+            INSERT INTO members (member_code, full_name, email, phone, designation, railway_zone_division,
+                                 address, membership_type, max_books_allowed, status, joined_date, expiry_date)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """, (member_code, full_name, email, phone, designation, railway_zone_division,
+              address, membership_type, max_books, status, today, expiry))
               
         log_activity('MEMBER_REGISTERED', f'Registered {membership_type} member: {full_name} ({member_code})', 'MEMBER', new_id)
         
@@ -615,19 +732,26 @@ def update_member(member_id):
             return jsonify({'success': False, 'error': 'Member not found'}), 404
             
         full_name = data.get('full_name', existing['full_name']).strip()
-        email = data.get('email', existing['email']).strip()
+        email = (data.get('emp_id') if 'emp_id' in data else data.get('email', existing['email']) or '').strip()
         phone = data.get('phone', existing['phone']).strip()
+        designation = (data.get('designation') or '').strip() or None if 'designation' in data else existing.get('designation')
+        railway_zone_division = (data.get('railway_zone_division') or '').strip() or None if 'railway_zone_division' in data else existing.get('railway_zone_division')
         address = data.get('address', existing['address'])
         membership_type = data.get('membership_type', existing['membership_type'])
         max_books_allowed = int(data.get('max_books_allowed', existing['max_books_allowed']))
         status = data.get('status', existing['status'])
+
+        if not full_name or not email or not phone:
+            return jsonify({'success': False, 'error': 'Name, Emp ID, and phone are required fields.'}), 400
+        if query_db("SELECT id FROM members WHERE email = %s AND id != %s", (email, member_id), one=True):
+            return jsonify({'success': False, 'error': f'Member with Emp ID {email} already exists.'}), 400
         
         execute_db("""
             UPDATE members SET 
-                full_name = %s, email = %s, phone = %s, address = %s,
-                membership_type = %s, max_books_allowed = %s, status = %s
+                full_name = %s, email = %s, phone = %s, designation = %s, railway_zone_division = %s,
+                address = %s, membership_type = %s, max_books_allowed = %s, status = %s
             WHERE id = %s
-        """, (full_name, email, phone, address, membership_type, max_books_allowed, status, member_id))
+        """, (full_name, email, phone, designation, railway_zone_division, address, membership_type, max_books_allowed, status, member_id))
         
         log_activity('MEMBER_UPDATED', f'Updated profile for {full_name} ({existing["member_code"]})', 'MEMBER', member_id)
         return jsonify({'success': True, 'message': 'Member updated successfully!'})
@@ -1011,12 +1135,13 @@ def export_report(report_type):
                 
         elif report_type == 'members':
             rows = query_db("""
-                SELECT member_code, full_name, email, phone, membership_type, max_books_allowed, status, joined_date, expiry_date
+                SELECT member_code, full_name, email, phone, designation, railway_zone_division,
+                       membership_type, max_books_allowed, status, joined_date, expiry_date
                 FROM members ORDER BY member_code ASC
             """)
-            writer.writerow(['Member Code', 'Full Name', 'Email', 'Phone', 'Type', 'Max Allowed', 'Status', 'Joined Date', 'Expiry Date'])
+            writer.writerow(['Member Code', 'Full Name', 'Emp ID', 'Phone', 'Designation', 'Railway Zone/Division', 'Type', 'Max Allowed', 'Status', 'Joined Date', 'Expiry Date'])
             for r in rows:
-                writer.writerow([r['member_code'], r['full_name'], r['email'], r['phone'], r['membership_type'], r['max_books_allowed'], r['status'], r['joined_date'], r['expiry_date']])
+                writer.writerow([r['member_code'], r['full_name'], r['email'], r['phone'], r.get('designation'), r.get('railway_zone_division'), r['membership_type'], r['max_books_allowed'], r['status'], r['joined_date'], r['expiry_date']])
                 
         elif report_type == 'loans':
             rows = query_db("""

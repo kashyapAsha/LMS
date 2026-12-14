@@ -19,7 +19,7 @@
 
     <!-- Application Stylesheets -->
     <link rel="stylesheet" href="/static/css/style.css?v=20261201c">
-    <link rel="stylesheet" href="/static/css/components.css?v=20261201c">
+    <link rel="stylesheet" href="/static/css/components.css?v=20261214a">
 </head>
 
 <body>
@@ -470,6 +470,8 @@
                             </div>
                         </div>
                     </div>
+                    <!-- Books Pagination Bar -->
+                    <div class="catalog-pagination-bar" id="books-pagination-bar"></div>
                 </section>
 
                 <!-- ================================================ -->
@@ -481,7 +483,7 @@
                             <div class="search-input-wrap">
                                 <i data-feather="search"></i>
                                 <input type="text" id="members-search-input"
-                                    placeholder="Search members by name, code, email, phone..." class="form-control">
+                                    placeholder="Search members by name, code, emp ID, phone, zone..." class="form-control">
                             </div>
 
                             <select id="members-type-filter" class="form-select">
@@ -552,12 +554,14 @@
                             </div>
                         </div>
 
+                        <!--
                         <div class="toolbar-right">
                             <button class="btn-primary" data-perm="circulation.issue" onclick="app.openIssueModal()">
                                 <i data-feather="plus-circle"></i>
                                 <span>New Loan Issue</span>
                             </button>
                         </div>
+                        -->
                     </div>
 
                     <!-- Circulation Table -->
@@ -922,6 +926,44 @@
                             </div>
                         </div>
                     </form>
+
+                    <!-- Card 4: Book Categories Management (Super Admin Exclusive) -->
+                    <div class="glass-card mt-3" id="settings-categories-card">
+                        <div class="card-header">
+                            <div class="card-title-group">
+                                <h3 class="card-title"><i data-feather="tag"></i> Book Categories Management</h3>
+                                <p class="card-subtitle">Create new book categories for the catalog (Super Admin exclusive)</p>
+                            </div>
+                        </div>
+                        <div class="card-body">
+                            <form id="form-create-category" onsubmit="app.handleCreateCategory(event)">
+                                <div class="form-grid category-create-grid">
+                                    <div class="form-group col-4">
+                                        <label class="form-label" for="cat-name-input">Category Name *</label>
+                                        <input type="text" id="cat-name-input" class="form-control" maxlength="100" placeholder="e.g. Railway Signalling" required>
+                                    </div>
+                                    <div class="form-group col-2">
+                                        <label class="form-label" for="cat-color-input">Color Tag</label>
+                                        <input type="color" id="cat-color-input" class="form-control category-color-input" value="#6366f1">
+                                    </div>
+                                    <div class="form-group col-4">
+                                        <label class="form-label" for="cat-desc-input">Description</label>
+                                        <input type="text" id="cat-desc-input" class="form-control" maxlength="255" placeholder="Optional category summary">
+                                    </div>
+                                    <div class="form-group col-2 category-submit-group">
+                                        <label class="form-label">&nbsp;</label>
+                                        <button type="submit" class="btn-primary category-submit-btn">
+                                            <i data-feather="plus-circle"></i> Create Category
+                                        </button>
+                                    </div>
+                                </div>
+                            </form>
+
+                            <div class="category-admin-grid mt-3" id="settings-categories-list">
+                                <!-- Rendered dynamically for Super Admin -->
+                            </div>
+                        </div>
+                    </div>
                 </section>
 
             </main>
@@ -1044,15 +1086,27 @@
                         </div>
 
                         <div class="form-group col-6">
-                            <label class="form-label" for="member-email-input">Email Address *</label>
-                            <input type="email" id="member-email-input" class="form-control" required
-                                placeholder="e.g. eleanor.vance@example.edu">
+                            <label class="form-label" for="member-email-input">Emp ID *</label>
+                            <input type="text" id="member-email-input" class="form-control" required
+                                placeholder="e.g. EMP-1042">
                         </div>
 
                         <div class="form-group col-6">
                             <label class="form-label" for="member-phone-input">Phone Number *</label>
                             <input type="text" id="member-phone-input" class="form-control" required
-                                placeholder="e.g. +1 (555) 019-2834">
+                                placeholder="e.g. +91 98765 43210">
+                        </div>
+
+                        <div class="form-group col-6">
+                            <label class="form-label" for="member-designation-input">Designation</label>
+                            <input type="text" id="member-designation-input" class="form-control"
+                                placeholder="e.g. Senior Section Engineer">
+                        </div>
+
+                        <div class="form-group col-6">
+                            <label class="form-label" for="member-zone-input">Railway Zone/Division</label>
+                            <input type="text" id="member-zone-input" class="form-control"
+                                placeholder="e.g. Central Railway / Mumbai">
                         </div>
 
                         <div class="form-group col-6">
@@ -1395,9 +1449,9 @@
     <div class="toast-container" id="toast-container"></div>
 
     <!-- Scripts -->
-    <script src="/static/js/api.js?v=20261201b"></script>
+    <script src="/static/js/api.js?v=20261214a"></script>
     <script src="/static/js/charts.js?v=20261201b"></script>
-    <script src="/static/js/app.js?v=20261203e"></script>
+    <script src="/static/js/app.js?v=20261214a"></script>
     <script>
         // Initialize Feather icons after render
         document.addEventListener('DOMContentLoaded', () => {

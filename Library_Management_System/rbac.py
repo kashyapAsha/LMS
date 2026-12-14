@@ -55,8 +55,8 @@ PERMISSION_MODULES = [
             },
             {
                 'key': 'books.create',
-                'label': 'Add Books & Categories',
-                'description': 'Register new book titles and create catalog categories.',
+                'label': 'Add Books',
+                'description': 'Register new book titles in the catalog.',
                 'delegable_to_staff': True,
             },
             {

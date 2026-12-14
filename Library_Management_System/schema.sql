@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS `members` (
     `full_name` VARCHAR(150) NOT NULL,
     `email` VARCHAR(150) NOT NULL UNIQUE,
     `phone` VARCHAR(30) NOT NULL,
+    `designation` VARCHAR(120) DEFAULT NULL,
+    `railway_zone_division` VARCHAR(150) DEFAULT NULL,
     `address` VARCHAR(255) DEFAULT NULL,
     `membership_type` ENUM('Student', 'Faculty', 'Standard', 'Premium') DEFAULT 'Student',
     `max_books_allowed` INT DEFAULT 3,
