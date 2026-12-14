@@ -104,6 +104,13 @@ const API = {
         return this.request('/api/categories');
     },
 
+    createCategory(categoryData) {
+        return this.request('/api/categories', {
+            method: 'POST',
+            body: categoryData
+        });
+    },
+
     // Members
     getMembers(params = {}) {
         const query = new URLSearchParams(params).toString();

@@ -11,6 +11,9 @@
         categories: [],
         books: [],
         selectedCategory: '',
+        page: 1,
+        perPage: 40,
+        pagination: { page: 1, per_page: 40, total: 0, total_pages: 1 },
         debounceTimer: null,
     };
 
@@ -69,6 +72,7 @@
         container.querySelectorAll('.chip-btn').forEach(btn => {
             btn.addEventListener('click', () => {
                 state.selectedCategory = btn.getAttribute('data-cat') || '';
+                state.page = 1;
                 const select = document.getElementById('public-category-filter');
                 if (select) select.value = state.selectedCategory;
                 renderCategoryChips();
@@ -86,13 +90,94 @@
             const availability = document.getElementById('public-avail-filter')?.value || 'all';
             const sort_by = document.getElementById('public-sort-filter')?.value || 'newest';
 
-            const query = new URLSearchParams({ search, category_id, availability, sort_by }).toString();
+            const query = new URLSearchParams({
+                search,
+                category_id,
+                availability,
+                sort_by,
+                page: String(state.page),
+                per_page: String(state.perPage),
+            }).toString();
             const res = await fetchJson(`/api/public/books?${query}`);
             state.books = res.data || [];
+            state.pagination = res.pagination || {
+                page: state.page,
+                per_page: state.perPage,
+                total: state.books.length,
+                total_pages: 1,
+            };
+            state.page = state.pagination.page || 1;
             renderBooks();
+            renderPagination();
         } catch (err) {
             console.error('Failed to load public books:', err);
         }
+    }
+
+    function goToPage(page) {
+        const totalPages = state.pagination?.total_pages || 1;
+        const target = Math.max(1, Math.min(Number(page) || 1, totalPages));
+        if (target === state.page) return;
+        state.page = target;
+        loadBooks();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function renderPagination() {
+        const bar = document.getElementById('public-books-pagination');
+        if (!bar) return;
+
+        const pagination = state.pagination || {};
+        const total = Number(pagination.total || 0);
+        const perPage = Number(pagination.per_page || state.perPage || 40);
+        const totalPages = Number(pagination.total_pages || 1);
+        const current = Number(pagination.page || 1);
+
+        if (total === 0) {
+            bar.innerHTML = '';
+            bar.style.display = 'none';
+            return;
+        }
+
+        bar.style.display = '';
+        const start = ((current - 1) * perPage) + 1;
+        const end = Math.min(current * perPage, total);
+
+        const pages = [];
+        for (let p = 1; p <= totalPages; p++) {
+            const nearCurrent = Math.abs(p - current) <= 1;
+            const nearStart = current <= 3 && p <= 5;
+            const nearEnd = current >= totalPages - 2 && p >= totalPages - 4;
+            if (p === 1 || p === totalPages || nearCurrent || nearStart || nearEnd) {
+                pages.push(p);
+            }
+        }
+
+        let pageButtons = '';
+        let prev = 0;
+        for (const p of pages) {
+            if (prev && p - prev > 1) {
+                pageButtons += '<span class="page-ellipsis">...</span>';
+            }
+            pageButtons += `<button type="button" class="page-btn ${p === current ? 'active' : ''}" data-page="${p}">${p}</button>`;
+            prev = p;
+        }
+
+        bar.innerHTML = `
+            <div class="pagination-info">Showing <strong>${start}–${end}</strong> of <strong>${total}</strong> books</div>
+            <div class="pagination-controls">
+                <button type="button" class="page-btn" ${current <= 1 ? 'disabled' : ''} data-page="${current - 1}">Previous</button>
+                ${pageButtons}
+                <button type="button" class="page-btn" ${current >= totalPages ? 'disabled' : ''} data-page="${current + 1}">Next</button>
+            </div>
+        `;
+
+        bar.querySelectorAll('.page-btn[data-page]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                if (btn.disabled) return;
+                goToPage(Number(btn.getAttribute('data-page')));
+            });
+        });
     }
 
     function renderBooks() {
@@ -194,15 +279,25 @@
 
         document.getElementById('public-books-search')?.addEventListener('input', () => {
             clearTimeout(state.debounceTimer);
-            state.debounceTimer = setTimeout(loadBooks, 220);
+            state.debounceTimer = setTimeout(() => {
+                state.page = 1;
+                loadBooks();
+            }, 220);
         });
         document.getElementById('public-category-filter')?.addEventListener('change', (e) => {
             state.selectedCategory = e.target.value;
+            state.page = 1;
             renderCategoryChips();
             loadBooks();
         });
-        document.getElementById('public-avail-filter')?.addEventListener('change', loadBooks);
-        document.getElementById('public-sort-filter')?.addEventListener('change', loadBooks);
+        document.getElementById('public-avail-filter')?.addEventListener('change', () => {
+            state.page = 1;
+            loadBooks();
+        });
+        document.getElementById('public-sort-filter')?.addEventListener('change', () => {
+            state.page = 1;
+            loadBooks();
+        });
 
         document.getElementById('public-view-grid')?.addEventListener('click', () => setViewMode('grid'));
         document.getElementById('public-view-table')?.addEventListener('click', () => setViewMode('table'));

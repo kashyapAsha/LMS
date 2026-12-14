@@ -144,51 +144,100 @@ def get_public_categories():
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
 
+def _fetch_books_catalog(public_only=False, paginate=False):
+    """Shared filter, sort, and optional LIMIT/OFFSET pagination for books catalog APIs."""
+    search = request.args.get('search', '').strip()
+    category_id = request.args.get('category_id', '')
+    availability = request.args.get('availability', 'all')
+    sort_by = request.args.get('sort_by', 'newest')
+
+    where_sql = " WHERE 1=1"
+    params = []
+
+    if search:
+        where_sql += " AND (b.title LIKE %s OR b.author LIKE %s OR b.isbn LIKE %s OR b.publisher LIKE %s)"
+        pattern = f"%{search}%"
+        params.extend([pattern, pattern, pattern, pattern])
+
+    if category_id and category_id.isdigit():
+        where_sql += " AND b.category_id = %s"
+        params.append(int(category_id))
+
+    if availability == 'available':
+        where_sql += " AND b.available_copies > 0"
+    elif availability == 'unavailable':
+        where_sql += " AND b.available_copies = 0"
+
+    order_map = {
+        'title_asc': " ORDER BY b.title ASC, b.id DESC",
+        'author_asc': " ORDER BY b.author ASC, b.id DESC",
+        'copies_desc': " ORDER BY b.total_copies DESC, b.id DESC",
+        'available_desc': " ORDER BY b.available_copies DESC, b.id DESC",
+    }
+    order_sql = order_map.get(sort_by, " ORDER BY b.id DESC")
+
+    if public_only:
+        # Intentionally excludes shelf_location for public view-only catalog
+        select_cols = """
+            b.id, b.isbn, b.title, b.author, b.category_id, b.publisher,
+            b.publication_year, b.total_copies, b.available_copies,
+            b.description, b.cover_color, b.created_at,
+            c.name AS category_name, c.color AS category_color, c.icon AS category_icon
+        """
+    else:
+        select_cols = """
+            b.*, c.name AS category_name, c.color AS category_color, c.icon AS category_icon,
+            (b.total_copies - b.available_copies) AS borrowed_copies
+        """
+
+    if not paginate:
+        rows = query_db(
+            f"SELECT {select_cols} FROM books b LEFT JOIN categories c ON b.category_id = c.id {where_sql} {order_sql}",
+            params,
+        )
+        return rows, None
+
+    try:
+        page = max(1, int(request.args.get('page', 1)))
+    except (TypeError, ValueError):
+        page = 1
+    try:
+        per_page = min(100, max(1, int(request.args.get('per_page', 40))))
+    except (TypeError, ValueError):
+        per_page = 40
+
+    with pooled_connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(f"SELECT COUNT(*) AS total FROM books b {where_sql}", params)
+            total = int((cursor.fetchone() or {}).get('total', 0))
+            total_pages = max(1, (total + per_page - 1) // per_page)
+            page = min(page, total_pages)
+            offset = (page - 1) * per_page
+            cursor.execute(
+                f"SELECT {select_cols} FROM books b LEFT JOIN categories c ON b.category_id = c.id {where_sql} {order_sql} LIMIT %s OFFSET %s",
+                params + [per_page, offset],
+            )
+            rows = cursor.fetchall()
+
+    return rows, {
+        'page': page,
+        'per_page': per_page,
+        'total': total,
+        'total_pages': total_pages,
+    }
+
+
 @app.route('/api/public/books', methods=['GET'])
 def get_public_books():
     try:
-        search = request.args.get('search', '').strip()
-        category_id = request.args.get('category_id', '')
-        availability = request.args.get('availability', 'all')
-        sort_by = request.args.get('sort_by', 'newest')
-
-        # Intentionally excludes shelf_location for public view-only catalog
-        query = """
-            SELECT b.id, b.isbn, b.title, b.author, b.category_id, b.publisher,
-                   b.publication_year, b.total_copies, b.available_copies,
-                   b.description, b.cover_color, b.created_at,
-                   c.name AS category_name, c.color AS category_color, c.icon AS category_icon
-            FROM books b
-            LEFT JOIN categories c ON b.category_id = c.id
-            WHERE 1=1
-        """
-        params = []
-
-        if search:
-            query += " AND (b.title LIKE %s OR b.author LIKE %s OR b.isbn LIKE %s OR b.publisher LIKE %s)"
-            pattern = f"%{search}%"
-            params.extend([pattern, pattern, pattern, pattern])
-
-        if category_id and category_id.isdigit():
-            query += " AND b.category_id = %s"
-            params.append(int(category_id))
-
-        if availability == 'available':
-            query += " AND b.available_copies > 0"
-        elif availability == 'unavailable':
-            query += " AND b.available_copies = 0"
-
-        if sort_by == 'title_asc':
-            query += " ORDER BY b.title ASC"
-        elif sort_by == 'author_asc':
-            query += " ORDER BY b.author ASC"
-        elif sort_by == 'copies_desc':
-            query += " ORDER BY b.total_copies DESC"
-        else:
-            query += " ORDER BY b.id DESC"
-
-        books = query_db(query, params)
-        return jsonify({'success': True, 'count': len(books), 'data': serialize_rows(books)})
+        books, pagination = _fetch_books_catalog(public_only=True, paginate=True)
+        return jsonify({
+            'success': True,
+            'count': len(books),
+            'total': pagination['total'],
+            'pagination': pagination,
+            'data': serialize_rows(books),
+        })
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
 
@@ -346,47 +395,13 @@ def get_dashboard_charts():
 @require_permission('books.view', 'circulation.issue', any_of=True)
 def get_books():
     try:
-        search = request.args.get('search', '').strip()
-        category_id = request.args.get('category_id', '')
-        availability = request.args.get('availability', 'all')
-        sort_by = request.args.get('sort_by', 'newest')
-        
-        query = """
-            SELECT b.*, c.name AS category_name, c.color AS category_color, c.icon AS category_icon,
-                   (b.total_copies - b.available_copies) AS borrowed_copies
-            FROM books b
-            LEFT JOIN categories c ON b.category_id = c.id
-            WHERE 1=1
-        """
-        params = []
-        
-        if search:
-            query += " AND (b.title LIKE %s OR b.author LIKE %s OR b.isbn LIKE %s OR b.publisher LIKE %s)"
-            pattern = f"%{search}%"
-            params.extend([pattern, pattern, pattern, pattern])
-            
-        if category_id and category_id.isdigit():
-            query += " AND b.category_id = %s"
-            params.append(int(category_id))
-            
-        if availability == 'available':
-            query += " AND b.available_copies > 0"
-        elif availability == 'unavailable':
-            query += " AND b.available_copies = 0"
-            
-        if sort_by == 'title_asc':
-            query += " ORDER BY b.title ASC"
-        elif sort_by == 'author_asc':
-            query += " ORDER BY b.author ASC"
-        elif sort_by == 'copies_desc':
-            query += " ORDER BY b.total_copies DESC"
-        elif sort_by == 'available_desc':
-            query += " ORDER BY b.available_copies DESC"
-        else:
-            query += " ORDER BY b.id DESC"
-            
-        books = query_db(query, params)
-        return jsonify({'success': True, 'count': len(books), 'data': serialize_rows(books)})
+        paginate = ('page' in request.args) or ('per_page' in request.args)
+        books, pagination = _fetch_books_catalog(public_only=False, paginate=paginate)
+        resp = {'success': True, 'count': len(books), 'data': serialize_rows(books)}
+        if pagination is not None:
+            resp['total'] = pagination['total']
+            resp['pagination'] = pagination
+        return jsonify(resp)
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
 
@@ -550,17 +565,25 @@ def manage_categories():
         except Exception as e:
             return jsonify({'success': False, 'error': str(e)}), 500
     else:
-        if not (g.current_user['role'] == 'SUPER_ADMIN' or g.effective_permissions.get('books.create')):
-            return jsonify({'success': False, 'error': 'Access denied: books.create permission required.'}), 403
+        if g.current_user['role'] != 'SUPER_ADMIN':
+            return jsonify({'success': False, 'error': 'Access denied: only Super Admin can create book categories.'}), 403
         try:
             data = request.json or {}
             name = data.get('name', '').strip()
             description = data.get('description', '').strip()
-            icon = data.get('icon', 'book').strip()
-            color = data.get('color', '#6366f1').strip()
+            icon = data.get('icon', 'book').strip() or 'book'
+            color = data.get('color', '#6366f1').strip() or '#6366f1'
             
             if not name:
                 return jsonify({'success': False, 'error': 'Category name is required'}), 400
+
+            existing = query_db(
+                "SELECT id FROM categories WHERE LOWER(name) = LOWER(%s) LIMIT 1",
+                (name,),
+                one=True
+            )
+            if existing:
+                return jsonify({'success': False, 'error': 'A category with this name already exists'}), 409
                 
             new_id = insert_db("""
                 INSERT INTO categories (name, description, icon, color)
